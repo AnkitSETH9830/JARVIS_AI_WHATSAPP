@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -68,9 +69,15 @@ type GenerateResponse struct {
 }
 
 type OpenAIMessageContent struct {
-	Type     string          `json:"type"`
-	Text     string          `json:"text,omitempty"`
-	ImageURL *OpenAIImageURL `json:"image_url,omitempty"`
+	Type       string            `json:"type"`
+	Text       string            `json:"text,omitempty"`
+	ImageURL   *OpenAIImageURL   `json:"image_url,omitempty"`
+	InputAudio *OpenAIInputAudio `json:"input_audio,omitempty"`
+}
+
+type OpenAIInputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
 }
 
 type OpenAIImageURL struct {
@@ -637,6 +644,8 @@ func (g *GeminiClient) generateOpenAICompatible(ctx context.Context, provider, m
 	}
 
 	var messages []OpenAIMessage
+	hasAnyMedia := false
+	hasAudio := false
 
 	// 1. System instruction if present
 	if req.SystemInstruction != nil && len(req.SystemInstruction.Parts) > 0 {
@@ -670,9 +679,21 @@ func (g *GeminiClient) generateOpenAICompatible(ctx context.Context, provider, m
 		}
 
 		if hasMedia {
+			hasAnyMedia = true
 			var multiParts []OpenAIMessageContent
 			for _, p := range c.Parts {
 				if p.InlineData != nil {
+					if strings.HasPrefix(p.InlineData.MimeType, "audio/") {
+						hasAudio = true
+						audioData, format := prepareAudioForChat(ctx, p.InlineData.Data, p.InlineData.MimeType)
+						if audioData != "" && provider == "openrouter" {
+							multiParts = append(multiParts, OpenAIMessageContent{
+								Type:       "input_audio",
+								InputAudio: &OpenAIInputAudio{Data: audioData, Format: format},
+							})
+							continue
+						}
+					}
 					multiParts = append(multiParts, OpenAIMessageContent{
 						Type: "image_url",
 						ImageURL: &OpenAIImageURL{
@@ -717,6 +738,85 @@ func (g *GeminiClient) generateOpenAICompatible(ctx context.Context, provider, m
 		openAIReq.MaxTokens = req.GenerationConfig.MaxOutputTokens
 	}
 
+	// OpenRouter free models share an upstream pool and rate-limit often, and
+	// some reasoning models return an empty content field. Try the configured
+	// model first, then walk a verified fallback chain before giving up.
+	candidates := []string{model}
+	if provider == "openrouter" {
+		candidates = g.openRouterCandidatesFor(model, hasAnyMedia, hasAudio)
+	}
+
+	var lastErr error
+	for i, candidate := range candidates {
+		openAIReq.Model = candidate
+		reply, err := g.openAIChatOnce(ctx, provider, endpoint, apiKey, openAIReq)
+		if err == nil && strings.TrimSpace(reply) != "" {
+			if i > 0 {
+				log.Printf("[AI] %s served by fallback model %s", provider, candidate)
+			}
+			return reply, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("empty response from %s", candidate)
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+		log.Printf("[AI] %s model %s failed: %v", provider, candidate, err)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no %s model available", provider)
+	}
+	return "", lastErr
+}
+
+// openRouterTextChain and openRouterVisionChain are free-tier models verified
+// against the live OpenRouter catalogue (text-only and image-capable).
+var openRouterTextChain = []string{
+	"nvidia/nemotron-3-ultra-550b-a55b:free",
+	"particle-ai/particle-1:free",
+	"nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+	"nvidia/nemotron-3.5-lightning:free",
+}
+
+var openRouterVisionChain = []string{
+	"particle-ai/particle-1:free",
+	"nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+	"nvidia/nemotron-3.5-super-vl:free",
+	"google/gemma-4-31b-it:free",
+}
+
+// openRouterAudioChain holds the only free model accepting audio input.
+var openRouterAudioChain = []string{
+	"nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+	"nvidia/nemotron-3.5-super-vl:free",
+}
+
+// openRouterCandidatesFor returns the primary model followed by the fallbacks
+// for the request shape, without duplicates.
+func (g *GeminiClient) openRouterCandidatesFor(primary string, withMedia, withAudio bool) []string {
+	chain := openRouterTextChain
+	if withMedia {
+		chain = openRouterVisionChain
+	}
+	if withAudio {
+		chain = openRouterAudioChain
+	}
+	out := make([]string, 0, len(chain)+1)
+	seen := map[string]bool{}
+	for _, m := range append([]string{primary}, chain...) {
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// openAIChatOnce performs a single chat-completions call for one model.
+func (g *GeminiClient) openAIChatOnce(ctx context.Context, provider, endpoint, apiKey string, openAIReq OpenAIChatRequest) (string, error) {
 	reqBytes, err := json.Marshal(openAIReq)
 	if err != nil {
 		return "", err

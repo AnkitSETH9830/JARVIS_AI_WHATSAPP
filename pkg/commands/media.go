@@ -389,6 +389,12 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 	if err != nil {
 		log.Printf("[MediaAnalysis] Error: %v", err)
 		_ = c.React("❌")
+		if audMsg != nil && gemini.IsAudioUnsupported(err) {
+			return true, c.ReplyText("🎙️ *Voice transcription is not available on this provider.*\n\n" +
+				"OpenRouter blocks audio on free accounts. Add a `GROQ_API_KEY` (free tier, Whisper) " +
+				"or a `GEMINI_API_KEY` to `.env` and restart — either one unlocks voice notes. " +
+				"Photo analysis with `!transcribe` works right now.")
+		}
 		return true, c.ReplyText("⚠️ Media transcription/analysis failed. Please ensure the media is under 20MB and try again.")
 	}
 

@@ -138,7 +138,31 @@ OCR, transcribe, catch-up, personas) now answers with a clear
 `You (vanished by PrismX)`) because the bot never receives its own revoke frame
 back. `/digest` and `!deleted list` now show self-vanished messages too.
 
-## 12. Upstream feature surface (unchanged)
+## 12. OpenRouter (free tier) — the live AI provider
+
+`.env` carries `AI_PROVIDER=openrouter`,
+`OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`, `OPENROUTER_API_KEY`.
+
+**Model chain.** Free OpenRouter models share an upstream pool and return
+HTTP 429/404 or an empty `content` field (reasoning-only models). Every
+request now walks a verified chain and logs which model answered:
+
+| Request | Chain |
+|---|---|
+| text | nemotron-3-ultra-550b → particle-1 → nemotron-3-nano-omni → nemotron-3.5-lightning |
+| image | particle-1 → nemotron-3-nano-omni → nemotron-3.5-super-vl → gemma-4-31b-it |
+| audio | nemotron-3-nano-omni → nemotron-3.5-super-vl |
+
+**Voice notes.** Audio is transcoded with ffmpeg (ogg/opus → 16 kHz mono wav)
+and sent as `input_audio`. OpenRouter requires a $0.50 balance for audio, so on
+a free account `!transcribe` on a voice note replies with that exact reason and
+points at `GROQ_API_KEY` (free Whisper) or `GEMINI_API_KEY` instead of failing
+silently. Photo analysis with `!transcribe` works now.
+
+**Free-tier caveat.** A model can still 429 on all four chain entries under
+load. The reply then says so; retry a moment later.
+
+## 13. Upstream feature surface (unchanged)
 
 AI (Gemini / OpenRouter / Groq / Ollama, vision, OCR, catch-up, translate),
 media (stickers, view-once reveal, transcribe, TTS, YouTube audio/video),
