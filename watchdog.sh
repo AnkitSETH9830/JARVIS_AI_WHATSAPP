@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/data/user/0/ai.antigem/files/usr/bin/env bash
 # ==============================================================================
 # PrismX watchdog — keeps the bot alive forever.
 # Restarts on crash, holds a Termux wake-lock, logs every cycle.

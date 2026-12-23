@@ -11,6 +11,9 @@ import (
 	"syscall"
 	"time"
 
+	whatsmeow "github.com/polymorfa/hypermeow"
+	hmstore "github.com/polymorfa/hypermeow/store"
+
 	"whatsapp-bot/pkg/commands"
 	"whatsapp-bot/pkg/config"
 	"whatsapp-bot/pkg/dashboard"
@@ -35,8 +38,21 @@ func fixDNS() {
 	}
 }
 
+func refreshWAWebVersion() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	v, err := whatsmeow.GetLatestVersion(ctx, nil)
+	if err != nil || v == nil {
+		log.Printf("[WA] version refresh failed: %v", err)
+		return
+	}
+	hmstore.SetWAVersion(*v)
+	log.Printf("[WA] client version -> %s", v.String())
+}
+
 func main() {
 	fixDNS()
+	refreshWAWebVersion()
 	log.Println("starting PrismX (PrismWA fork)")
 
 	cfg := config.LoadConfig()
@@ -77,6 +93,8 @@ func main() {
 	commands.RegisterPartyCommands(registry)
 	commands.RegisterStartCommands(registry)
 	commands.RegisterVanishCommands(registry)
+	commands.RegisterUDLCommands(registry)
+	commands.RegisterOpsCommands(registry)
 
 	if err := dashboard.StartDashboardServer(cfg.DashboardPort); err != nil {
 		log.Printf("dashboard server failed to start: %v", err)

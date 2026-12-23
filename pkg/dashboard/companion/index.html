@@ -145,7 +145,11 @@ function render(d){
   $('liveTxt').textContent = ok ? 'live' : conn;
   $('stateText').textContent = bot.isSleeping ? 'Sleeping' : (ok ? 'Online' : 'Offline');
   $('stateSub').textContent = 'Connection: ' + conn + ' · last activity ' + (bot.lastActivity ? ago(bot.lastActivity) : '—');
-  $('userLine').textContent = bot.user ? ('Linked as +' + bot.user.phone) : 'No WhatsApp session linked';
+  if (bot.pairCode) {
+    $('userLine').textContent = '🔑 Pair code: ' + bot.pairCode + '  ·  WhatsApp → Linked devices → Link with phone number';
+  } else {
+    $('userLine').textContent = bot.user ? ('Linked as +' + bot.user.phone) : 'No WhatsApp session linked';
+  }
 
   const stats = [
     ['Uptime', fmtUptime(d.uptimeSecs)],

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/data/user/0/ai.antigem/files/usr/bin/env bash
 set -euo pipefail
 
 CGO_ENABLED=0 go build -ldflags="-s -w -X google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=ignore" -o prismx .

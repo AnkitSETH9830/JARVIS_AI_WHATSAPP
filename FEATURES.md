@@ -69,7 +69,38 @@ URL as `?api=http://<phone-ip>:3000`.
 - `fixDNS()` in `main.go` pins the pure-Go resolver to 8.8.8.8 so a
   `CGO_ENABLED=0` build resolves on Android.
 
-## 6. Upstream feature surface (unchanged)
+## 6. Universal Downloader (ankitseth.in)
+
+Imports the operator's Universal Downloader API (`/universal-downloader/api`):
+15 platforms — TikTok, Instagram, X, Facebook, YouTube, Reddit, Pinterest,
+Threads, Snapchat, Twitch, Vimeo, Dailymotion, Telegram, Spotify, any page.
+
+| Command | What it does |
+|---|---|
+| `/dl <url>` | Read the link: title, uploader, duration, quality ids |
+| `/dl <url> <quality>` | Queue the job, poll it, deliver the file to WhatsApp |
+| `/dl platforms` | Supported sites and hosts |
+
+Quality tokens: `best`, `4k`, `2k`, `2160`, `1440`, `1080`, `720`, `480`, `360`, `240`, `audio`.
+Delivery picks the right WhatsApp type by extension (image / video / audio / document).
+Client: `pkg/udl/client.go`; command: `pkg/commands/udl.go`.
+
+## 7. Operator ops
+
+- `/digest` — deleted-log summary for this chat (counts per sender + latest five).
+- `/panic` — owner-only: clear the audit vault and delete every cached media file.
+
+## 8. Pairing + session bootstrap
+
+- `PAIR_PHONE=91xxxxxxxxxx` in `.env` → the bot requests an 8-character
+  pairing code (WhatsApp → Linked devices → Link with phone number) and
+  auto-refreshes it every expiry. Current code is shown at `/companion`.
+- `refreshWAWebVersion()` fetches the live WhatsApp web client version on
+  boot and calls `store.SetWAVersion`; without it the pinned hypermeow build
+  fails with `405 client outdated`.
+- `OWNER_JIDS` in `.env` gates owner commands.
+
+## 9. Upstream feature surface (unchanged)
 
 AI (Gemini / OpenRouter / Groq / Ollama, vision, OCR, catch-up, translate),
 media (stickers, view-once reveal, transcribe, TTS, YouTube audio/video),

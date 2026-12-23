@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/sh
+#!/data/user/0/ai.antigem/files/usr/bin/env bash
 # Install: copy to ~/.termux/boot/prismx.sh  (needs the Termux:Boot app)
 # Starts PrismX under the watchdog when the phone boots.
 termux-wake-lock

@@ -36,11 +36,13 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 
 	connState := "disconnected"
 	qr := ""
+	pairCode := ""
 	var user interface{}
 	var lastActivity string
 	if whatsapp.GlobalWA != nil {
 		connState = whatsapp.GlobalWA.GetConnectionState()
 		qr = whatsapp.GlobalWA.GetQRCode()
+		pairCode = whatsapp.GlobalWA.GetPairCode()
 		if whatsapp.GlobalWA.Client != nil && whatsapp.GlobalWA.Client.Store.ID != nil {
 			id := whatsapp.GlobalWA.Client.Store.ID.String()
 			user = map[string]string{
@@ -53,6 +55,7 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 	bot := map[string]interface{}{
 		"connectionState": connState,
 		"qrCode":          qr,
+		"pairCode":        pairCode,
 		"user":            user,
 	}
 	if store.GlobalStore != nil {

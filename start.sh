@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/data/user/0/ai.antigem/files/usr/bin/env bash
 # ==============================================================================
 # PrismX launcher — always-on, supervised by watchdog.sh
 #   ./start.sh          run under the watchdog (never exits)

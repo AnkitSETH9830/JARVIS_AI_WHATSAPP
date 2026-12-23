@@ -13,11 +13,10 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/skip2/go-qrcode"
 	"github.com/polymorfa/hypermeow"
-	meowcallerLib "github.com/purpshell/meowcaller"
 	"github.com/polymorfa/hypermeow/store/sqlstore"
 	waLog "github.com/polymorfa/hypermeow/util/log"
+	meowcallerLib "github.com/purpshell/meowcaller"
 	"github.com/rs/zerolog"
 )
 
@@ -26,6 +25,7 @@ type WhatsAppService struct {
 	CallerClient    *meowcallerLib.Client
 	container       *sqlstore.Container
 	qrCodeStr       string
+	pairCode        string
 	connectionState string
 	startTime       time.Time
 	isCatchingUp    bool
@@ -129,45 +129,7 @@ func (w *WhatsAppService) Start(ctx context.Context) error {
 
 	log.Printf("[WA] Checking device registration: Store.ID = %v", w.Client.Store.ID)
 	if w.Client.Store.ID == nil {
-		log.Println("[WA] No existing session found, requesting QR channel for pairing...")
-		qrChan, _ := w.Client.GetQRChannel(ctx)
-		log.Println("[WA] Connecting client for QR pairing...")
-		if err := w.Client.Connect(); err != nil {
-			return fmt.Errorf("failed to connect for QR pairing: %w", err)
-		}
-		log.Println("[WA] Connected for QR pairing, waiting for QR events...")
-
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case evt, ok := <-qrChan:
-					if !ok {
-						return
-					}
-					if evt.Event == "code" {
-						w.mu.Lock()
-						w.qrCodeStr = evt.Code
-						w.connectionState = "qr_pending"
-						w.mu.Unlock()
-
-						fmt.Println("WhatsApp pairing QR code:")
-						if qrObj, err := qrcode.New(evt.Code, qrcode.Medium); err == nil {
-							fmt.Println(qrObj.ToSmallString(false))
-						}
-					} else {
-						if evt.Event == "success" {
-							w.mu.Lock()
-							w.qrCodeStr = ""
-							w.connectionState = "open"
-							w.mu.Unlock()
-							fmt.Println("WhatsApp authentication successful.")
-						}
-					}
-				}
-			}
-		}()
+		go w.runPairingLoop(ctx)
 	} else {
 		if err := w.Client.Connect(); err != nil {
 			return fmt.Errorf("failed to connect: %w", err)
@@ -179,6 +141,88 @@ func (w *WhatsAppService) Start(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// runPairingLoop keeps a fresh QR / pairing code alive until a session links.
+func (w *WhatsAppService) runPairingLoop(ctx context.Context) {
+	phone := strings.TrimSpace(os.Getenv("PAIR_PHONE"))
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if w.Client.Store.ID != nil {
+			w.SetConnectionState("open")
+			return
+		}
+
+		qrChan, err := w.Client.GetQRChannel(ctx)
+		if err != nil {
+			log.Printf("[WA] GetQRChannel failed: %v", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		log.Println("[WA] Connecting for QR / pairing code...")
+		if err := w.Client.Connect(); err != nil {
+			log.Printf("[WA] Connect failed: %v", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+
+		pairRequested := false
+		for evt := range qrChan {
+			if evt.Event == "code" {
+				w.mu.Lock()
+				w.qrCodeStr = evt.Code
+				w.pairCode = ""
+				w.connectionState = "qr_pending"
+				w.mu.Unlock()
+
+				if phone != "" && !pairRequested {
+					pairRequested = true
+					go w.requestPairCode(phone)
+				}
+			} else if evt.Event == "success" {
+				w.mu.Lock()
+				w.qrCodeStr = ""
+				w.pairCode = ""
+				w.connectionState = "open"
+				w.mu.Unlock()
+				fmt.Println("WhatsApp authentication successful.")
+				return
+			}
+		}
+
+		// Channel closed: code expired. Refresh.
+		w.mu.Lock()
+		w.pairCode = ""
+		w.qrCodeStr = ""
+		w.connectionState = "pairing_expired"
+		w.mu.Unlock()
+		w.Client.Disconnect()
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// requestPairCode asks WhatsApp for an 8-character phone-linking code.
+func (w *WhatsAppService) requestPairCode(phone string) {
+	time.Sleep(1200 * time.Millisecond)
+	code, err := w.Client.PairPhone(context.Background(), phone, false, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	if err != nil {
+		log.Printf("[WA] PairPhone failed: %v", err)
+		return
+	}
+	w.mu.Lock()
+	w.pairCode = code
+	w.connectionState = "pair_code_pending"
+	w.mu.Unlock()
+	fmt.Println("WhatsApp pairing code:", code)
+}
+
+// GetPairCode returns the active phone-linking code (empty if none).
+func (w *WhatsAppService) GetPairCode() string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.pairCode
 }
 
 func (w *WhatsAppService) GetQRCode() string {
@@ -222,4 +266,3 @@ func (w *WhatsAppService) SetCatchingUp(catchingUp bool) {
 	defer w.mu.Unlock()
 	w.isCatchingUp = catchingUp
 }
-

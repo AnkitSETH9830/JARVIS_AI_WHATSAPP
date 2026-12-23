@@ -31,6 +31,8 @@ var deckEntries = []deckEntry{
 	{"🛡️ PRIVACY & VANISH", "Shred", "Revoke your last N messages in this chat.", "Fast-delete path; media goes before it can be cached.", "/shred <n>", false},
 	{"🛡️ PRIVACY & VANISH", "Anti-Delete", "Capture every message someone deletes in this chat.", "Instant alert plus permanent audit log entry.", "!antidelete on", false},
 	{"🛡️ PRIVACY & VANISH", "Deleted Log", "List captured deleted messages for this chat.", "Recover text or media with `!deleted get <n>`.", "!deleted list", true},
+	{"🛡️ PRIVACY & VANISH", "Digest", "Deleted-message summary for this chat.", "Counts per sender plus the five latest items.", "/digest", true},
+	{"🛡️ PRIVACY & VANISH", "Panic Purge", "Wipe the audit vault and all cached media.", "Owner-only, one shot, no confirmation.", "/panic", false},
 
 	// ── STATUS & CONTROL ────────────────────────────────────────────────────
 	{"📡 STATUS & CONTROL", "Status", "Live bot card: uptime, link, cache, memory.", "Same data the Companion app renders.", "/status", true},
@@ -64,6 +66,8 @@ var deckEntries = []deckEntry{
 	{"🎧 PARTY & CALLS", "Voice Pick", "Choose one of 29 character voices.", "`!party voices` lists them.", "!party voice <name>", false},
 
 	// ── TOOLS & DOWNLOADS ───────────────────────────────────────────────────
+	{"🧰 TOOLS & DOWNLOADS", "Universal DL", "Read any link from 15 sites, pick a quality.", "ankitseth.in downloader API; delivers the file here.", "/dl <url>", false},
+	{"🧰 TOOLS & DOWNLOADS", "DL Platforms", "List every site the downloader supports.", "TikTok, IG, X, FB, YouTube, Reddit, Spotify and more.", "/dl platforms", true},
 	{"🧰 TOOLS & DOWNLOADS", "Downloader", "Fetch media from IG, FB, Reddit, X, TikTok.", "Allowlisted hosts only, yt-dlp backend.", "!dl <url>", false},
 	{"🧰 TOOLS & DOWNLOADS", "Reports", "Daily status reports and gamified points.", "`!reportboard` shows the leaderboard.", "!report", false},
 	{"🧰 TOOLS & DOWNLOADS", "Reminders", "One-shot reminder timer.", "`!reminders` lists active timers.", "!remind 10m <text>", false},
