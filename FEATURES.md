@@ -100,7 +100,20 @@ Client: `pkg/udl/client.go`; command: `pkg/commands/udl.go`.
   fails with `405 client outdated`.
 - `OWNER_JIDS` in `.env` gates owner commands.
 
-## 9. Upstream feature surface (unchanged)
+## 9. Live session hardening
+
+- **Anti-delete is ON for every chat** (PrismX default). `!antidelete` turns the
+  alert off for a chat; the audit row is still written either way.
+- **Numeric deck replies from your own device** now dispatch: a bare number is
+  accepted while a `/start` session is open for that chat.
+- **Pairing code auto-refresh**: the loop re-requests a code every ~60 s and
+  clears it at 140 s; the live code is exposed at `/companion`.
+- **`keepalive.sh`** — run every 5 minutes by the automation scheduler:
+  restarts `watchdog.sh` if missing, and kills a hung bot whose heartbeat is
+  older than 120 s so the watchdog can restart it.
+- **`[CMD]` log line** in `data/prismx.log` for every handled command.
+
+## 10. Upstream feature surface (unchanged)
 
 AI (Gemini / OpenRouter / Groq / Ollama, vision, OCR, catch-up, translate),
 media (stickers, view-once reveal, transcribe, TTS, YouTube audio/video),

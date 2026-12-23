@@ -26,6 +26,7 @@ type WhatsAppService struct {
 	container       *sqlstore.Container
 	qrCodeStr       string
 	pairCode        string
+	pairCodeAt      time.Time
 	connectionState string
 	startTime       time.Time
 	isCatchingUp    bool
@@ -168,23 +169,41 @@ func (w *WhatsAppService) runPairingLoop(ctx context.Context) {
 			continue
 		}
 
-		pairRequested := false
+		var pairMu sync.Mutex
+		lastPairRequest := time.Time{}
+		requestPair := func() {
+			pairMu.Lock()
+			if time.Since(lastPairRequest) < 60*time.Second {
+				pairMu.Unlock()
+				return
+			}
+			lastPairRequest = time.Now()
+			pairMu.Unlock()
+			go w.requestPairCode(phone)
+		}
+
 		for evt := range qrChan {
 			if evt.Event == "code" {
 				w.mu.Lock()
 				w.qrCodeStr = evt.Code
-				w.pairCode = ""
-				w.connectionState = "qr_pending"
+				if !w.pairCodeAt.IsZero() && time.Since(w.pairCodeAt) > 140*time.Second {
+					w.pairCode = ""
+					w.pairCodeAt = time.Time{}
+				}
+				havePair := w.pairCode != ""
+				if !havePair {
+					w.connectionState = "qr_pending"
+				}
 				w.mu.Unlock()
 
-				if phone != "" && !pairRequested {
-					pairRequested = true
-					go w.requestPairCode(phone)
+				if phone != "" && !havePair {
+					requestPair()
 				}
 			} else if evt.Event == "success" {
 				w.mu.Lock()
 				w.qrCodeStr = ""
 				w.pairCode = ""
+				w.pairCodeAt = time.Time{}
 				w.connectionState = "open"
 				w.mu.Unlock()
 				fmt.Println("WhatsApp authentication successful.")
@@ -195,6 +214,7 @@ func (w *WhatsAppService) runPairingLoop(ctx context.Context) {
 		// Channel closed: code expired. Refresh.
 		w.mu.Lock()
 		w.pairCode = ""
+		w.pairCodeAt = time.Time{}
 		w.qrCodeStr = ""
 		w.connectionState = "pairing_expired"
 		w.mu.Unlock()
@@ -213,6 +233,7 @@ func (w *WhatsAppService) requestPairCode(phone string) {
 	}
 	w.mu.Lock()
 	w.pairCode = code
+	w.pairCodeAt = time.Now()
 	w.connectionState = "pair_code_pending"
 	w.mu.Unlock()
 	fmt.Println("WhatsApp pairing code:", code)
@@ -222,6 +243,9 @@ func (w *WhatsAppService) requestPairCode(phone string) {
 func (w *WhatsAppService) GetPairCode() string {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
+	if w.pairCode != "" && !w.pairCodeAt.IsZero() && time.Since(w.pairCodeAt) > 155*time.Second {
+		return ""
+	}
 	return w.pairCode
 }
 

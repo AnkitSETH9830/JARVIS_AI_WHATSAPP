@@ -32,6 +32,7 @@ type MessageStore struct {
 	isSleeping      atomic.Bool
 	lastActivity    time.Time
 	antiDeleteChats map[string]bool
+	antiDeleteOff   map[string]bool
 	featureChats    map[string]bool
 	contacts        map[string]string
 	mutedUsers      map[string]time.Time
@@ -54,6 +55,7 @@ func InitMessageStore(ctx context.Context, maxCapacity int) *MessageStore {
 		maxCapacity:     maxCapacity,
 		lastActivity:    time.Now(),
 		antiDeleteChats: make(map[string]bool),
+		antiDeleteOff:   make(map[string]bool),
 		featureChats:    make(map[string]bool),
 		contacts:        make(map[string]string),
 		mutedUsers:      make(map[string]time.Time),
@@ -134,16 +136,23 @@ func (s *MessageStore) ToggleAntiDelete(chatJID string, enable bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if enable {
+		delete(s.antiDeleteOff, chatJID)
 		s.antiDeleteChats[chatJID] = true
 	} else {
-		delete(s.antiDeleteChats, chatJID)
+		s.antiDeleteChats[chatJID] = false
+		s.antiDeleteOff[chatJID] = true
 	}
 }
 
+// IsAntiDeleteEnabled is ON by default for every chat in PrismX; a chat is
+// only silent when explicitly switched off with !antidelete.
 func (s *MessageStore) IsAntiDeleteEnabled(chatJID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.antiDeleteChats[chatJID]
+	if s.antiDeleteOff[chatJID] {
+		return false
+	}
+	return true
 }
 
 func (s *MessageStore) AntiDeleteCount() int {

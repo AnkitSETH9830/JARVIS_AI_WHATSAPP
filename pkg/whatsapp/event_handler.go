@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +21,14 @@ import (
 	"whatsapp-bot/pkg/pool"
 	"whatsapp-bot/pkg/store"
 )
+
+func truncateForLog(s string) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > 60 {
+		return s[:57] + "..."
+	}
+	return s
+}
 
 func (w *WhatsAppService) RegisterEventHandler(registry *commands.CommandRegistry) {
 	w.Client.AddEventHandler(func(rawEvt interface{}) {
@@ -178,6 +187,11 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 		})
 	}
 
+	// A bare number is a valid trigger while a /start deck session is open.
+	if !isTrigger && commands.IsMenuSelection(rawText) && commands.HasActiveMenuSession(chatJID.String()) {
+		isTrigger = true
+	}
+
 	// Don't execute commands from self unless it's an explicit trigger
 	if evt.Info.IsFromMe && !isTrigger {
 		return
@@ -215,6 +229,7 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 			// Handle registered prefix commands
 			handled, err := registry.Dispatch(cmdCtx)
 			if handled {
+				log.Printf("[CMD] chat=%s handled %q err=%v", chatJID.String(), truncateForLog(rawText), err)
 				if err != nil {
 					fmt.Printf("Command error [%s]: %v\n", rawText, err)
 				}

@@ -94,6 +94,24 @@ func RegisterStartCommands(r *CommandRegistry) {
 	r.Register(func(text string) bool { return isNumericSelection(text) }, handleMenuSelection)
 }
 
+// IsMenuSelection reports whether text is a bare numeric menu pick.
+func IsMenuSelection(text string) bool { return isNumericSelection(text) }
+
+// HasActiveMenuSession reports whether chat has an unexpired deck session.
+func HasActiveMenuSession(chat string) bool {
+	menuMu.Lock()
+	defer menuMu.Unlock()
+	sess, ok := menuSessions[chat]
+	if !ok {
+		return false
+	}
+	if time.Since(sess.Created) > menuTTL {
+		delete(menuSessions, chat)
+		return false
+	}
+	return true
+}
+
 func isNumericSelection(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" || len(t) > 3 {
@@ -109,9 +127,8 @@ func isNumericSelection(text string) bool {
 
 func renderDeck() string {
 	var sb strings.Builder
-	sb.WriteString("╭─────────────────────────────╮\n")
-	sb.WriteString("   🤖 *PRISMX · COMMAND DECK*\n")
-	sb.WriteString("╰─────────────────────────────╯\n\n")
+	sb.WriteString("🤖 *PRISMX · COMMAND DECK*\n")
+	sb.WriteString("━━━━━━━━━━━━━━━━━━\n\n")
 	sb.WriteString("Welcome to *PrismX*.\n")
 	sb.WriteString("Select from the options below or *reply with a number* to get started.\n\n")
 
@@ -119,14 +136,14 @@ func renderDeck() string {
 	for i, e := range deckEntries {
 		if e.Section != lastSection {
 			lastSection = e.Section
-			sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+			sb.WriteString("━━━━━━━━━━━━━━━━━━\n")
 			sb.WriteString(e.Section + "\n")
-			sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+			sb.WriteString("━━━━━━━━━━━━━━━━━━\n")
 		}
 		sb.WriteString(fmt.Sprintf("*%d.* *%s* — _%s_\n", i+1, e.Title, e.Desc1))
 		sb.WriteString(fmt.Sprintf("   └ %s\n", e.Desc2))
 	}
-	sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+	sb.WriteString("━━━━━━━━━━━━━━━━━━\n")
 	sb.WriteString("Reply with a *number* to run or inspect that feature.\n")
 	sb.WriteString("`/start` reopens this deck · `!help` shows the raw command reference.")
 	return sb.String()
