@@ -138,7 +138,27 @@ OCR, transcribe, catch-up, personas) now answers with a clear
 `You (vanished by PrismX)`) because the bot never receives its own revoke frame
 back. `/digest` and `!deleted list` now show self-vanished messages too.
 
-## 12. OpenRouter (free tier) — the live AI provider
+## 12. Gemini (Helium / Hydrogen) — primary AI provider
+
+`.env`: `AI_PROVIDER=gemini`, `GEMINI_MODEL=gemini-4-hydrogen`,
+`GEMINI_THINKING_LEVEL=MEDIUM`, `GEMINI_API_KEY` (free-tier account, quota shared —
+keep traffic light). The OpenRouter block stays in `.env` as a backup.
+
+- **Endpoint**: `v1/models/...:generateContent`. `v1beta` answers 503
+  "high demand" for helium/hydrogen far more often; `v1` answered in ~1.3 s.
+- **Thinking level**: every Gemini request carries
+  `generationConfig.thinkingConfig.thinkingLevel = MEDIUM` unless the caller
+  set its own. `thought` parts in the response are skipped.
+- **Chain**: configured model → `gemini-4-hydrogen` → `gemini-4-helium` →
+  `gemini-3.1-flash-lite`. Two attempts per model; 500/502/503/429 get a 1.2 s
+  backoff before the chain moves on.
+- **Cross-provider fallback**: if the whole Gemini chain fails (quota spent),
+  the request is retried on the OpenRouter free chain when a key is present, so
+  commands keep answering instead of returning an error.
+- **Voice notes**: Gemini accepts inline audio natively, so `!transcribe` on a
+  voice note works on this provider (OpenRouter free cannot do audio).
+
+## 13. OpenRouter (free tier) — backup AI provider
 
 `.env` carries `AI_PROVIDER=openrouter`,
 `OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`, `OPENROUTER_API_KEY`.
@@ -162,7 +182,7 @@ silently. Photo analysis with `!transcribe` works now.
 **Free-tier caveat.** A model can still 429 on all four chain entries under
 load. The reply then says so; retry a moment later.
 
-## 13. Upstream feature surface (unchanged)
+## 14. Upstream feature surface (unchanged)
 
 AI (Gemini / OpenRouter / Groq / Ollama, vision, OCR, catch-up, translate),
 media (stickers, view-once reveal, transcribe, TTS, YouTube audio/video),

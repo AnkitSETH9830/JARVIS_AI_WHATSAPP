@@ -19,6 +19,7 @@ type Config struct {
 	AIProvider            string
 	GeminiAPIKey          string
 	GeminiModel           string
+	ThinkingLevel         string
 	OpenRouterAPIKey      string
 	OpenRouterModel       string
 	OpenRouterURL         string
@@ -52,7 +53,12 @@ func LoadConfig() *Config {
 
 	geminiModel := os.Getenv("GEMINI_MODEL")
 	if geminiModel == "" {
-		geminiModel = "gemini-3.5-flash-lite"
+		geminiModel = "gemini-4-helium"
+	}
+
+	thinkingLevel := strings.ToUpper(strings.TrimSpace(os.Getenv("GEMINI_THINKING_LEVEL")))
+	if thinkingLevel != "LOW" && thinkingLevel != "HIGH" {
+		thinkingLevel = "MEDIUM"
 	}
 
 	openRouterModel := os.Getenv("OPENROUTER_MODEL")
@@ -169,6 +175,7 @@ Never sound like an AI assistant or chatbot. Never use generic corporate bot gre
 		AIProvider:            aiProvider,
 		GeminiAPIKey:          os.Getenv("GEMINI_API_KEY"),
 		GeminiModel:           geminiModel,
+		ThinkingLevel:         thinkingLevel,
 		OpenRouterAPIKey:      os.Getenv("OPENROUTER_API_KEY"),
 		OpenRouterModel:       openRouterModel,
 		OpenRouterURL:         os.Getenv("OPENROUTER_BASE_URL"),

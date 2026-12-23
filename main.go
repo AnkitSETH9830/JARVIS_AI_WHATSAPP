@@ -67,6 +67,7 @@ func main() {
 	_ = store.InitReportsStore("data")
 
 	aiClient := gemini.NewClient(cfg.GeminiAPIKey, cfg.GeminiModel)
+	aiClient.SetThinkingLevel(cfg.ThinkingLevel)
 	aiClient.ConfigureOpenRouter(cfg.OpenRouterAPIKey, cfg.OpenRouterModel, cfg.OpenRouterURL)
 	aiClient.ConfigureGroq(cfg.GroqAPIKey, cfg.GroqModel, cfg.GroqURL)
 	if err := aiClient.SetProvider(cfg.AIProvider); err != nil {

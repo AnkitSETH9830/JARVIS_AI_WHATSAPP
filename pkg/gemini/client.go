@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -29,6 +30,7 @@ type ChatAISetting struct {
 type Part struct {
 	Text       string      `json:"text,omitempty"`
 	InlineData *InlineData `json:"inlineData,omitempty"`
+	Thought    bool        `json:"thought,omitempty"`
 }
 
 type InlineData struct {
@@ -52,8 +54,16 @@ type SystemInstruction struct {
 }
 
 type GenerationConfig struct {
-	Temperature     float64 `json:"temperature,omitempty"`
-	MaxOutputTokens int     `json:"maxOutputTokens,omitempty"`
+	Temperature     float64         `json:"temperature,omitempty"`
+	MaxOutputTokens int             `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig  *ThinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+// ThinkingConfig controls Gemini's reasoning depth. Helium and Hydrogen accept
+// "LOW" / "MEDIUM" / "HIGH"; MEDIUM is the default on the free tier.
+type ThinkingConfig struct {
+	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	ThinkingBudget *int   `json:"thinkingBudget,omitempty"`
 }
 
 type Candidate struct {
@@ -118,6 +128,7 @@ type GeminiClient struct {
 	openRouterKey   string
 	openRouterModel string
 	openRouterURL   string
+	thinkingLevel   string
 	groqKey         string
 	groqModel       string
 	groqURL         string
@@ -145,10 +156,11 @@ func NewClient(apiKey, model string) *GeminiClient {
 		DisableCompression:  false,
 	}
 	c := &GeminiClient{
-		provider:    "gemini",
-		apiKey:      apiKey,
-		model:       model,
-		globalStyle: "formal",
+		provider:      "gemini",
+		thinkingLevel: "MEDIUM",
+		apiKey:        apiKey,
+		model:         model,
+		globalStyle:   "formal",
 		httpClient: &http.Client{
 			Transport: tr,
 			Timeout:   45 * time.Second,
@@ -229,6 +241,27 @@ func (g *GeminiClient) SetProvider(p string) error {
 
 	g.provider = p
 	return nil
+}
+
+// SetThinkingLevel sets the Gemini thinking level (LOW, MEDIUM or HIGH).
+func (g *GeminiClient) SetThinkingLevel(level string) {
+	level = strings.ToUpper(strings.TrimSpace(level))
+	switch level {
+	case "LOW", "MEDIUM", "HIGH":
+		g.mu.Lock()
+		g.thinkingLevel = level
+		g.mu.Unlock()
+	}
+}
+
+// GetThinkingLevel returns the configured Gemini thinking level.
+func (g *GeminiClient) GetThinkingLevel() string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.thinkingLevel == "" {
+		return "MEDIUM"
+	}
+	return g.thinkingLevel
 }
 
 // HasKey reports whether any text provider has credentials configured.
@@ -897,54 +930,112 @@ func (g *GeminiClient) generateGemini(ctx context.Context, modelOverride string,
 		return "", fmt.Errorf("GEMINI_API_KEY is not configured")
 	}
 
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", model)
+	// v1 is the stable surface: helium/hydrogen answer 503 "high demand" on
+	// v1beta far more often than on v1.
+	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1/models/%s:generateContent", model)
 	if base != "" {
-		url = fmt.Sprintf("%s/v1beta/models/%s:generateContent", strings.TrimRight(base, "/"), model)
+		url = fmt.Sprintf("%s/v1/models/%s:generateContent", strings.TrimRight(base, "/"), model)
 	}
 
-	buf := g.bufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer g.bufPool.Put(buf)
+	// Attach the thinking level unless the caller already set one.
+	level := g.GetThinkingLevel()
+	genCfg := GenerationConfig{}
+	if req.GenerationConfig != nil {
+		genCfg = *req.GenerationConfig
+	}
+	if genCfg.ThinkingConfig == nil && level != "" {
+		genCfg.ThinkingConfig = &ThinkingConfig{ThinkingLevel: level}
+	}
+	req.GenerationConfig = &genCfg
 
-	if err := json.NewEncoder(buf).Encode(req); err != nil {
+	payload, err := json.Marshal(req)
+	if err != nil {
 		return "", err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, buf)
-	if err != nil {
-		return "", sanitizeError(err, key)
-	}
-	httpReq.Header.Set("x-goog-api-key", key)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := g.httpClient.Do(httpReq)
-	if err != nil {
-		return "", sanitizeError(err, key)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("gemini service error (HTTP %d)", resp.StatusCode)
-	}
-
-	var genResp GenerateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&genResp); err != nil {
-		return "", fmt.Errorf("failed to parse Gemini response: %w", err)
-	}
-
-	if genResp.Error != nil {
-		return "", fmt.Errorf("Gemini API error (%d): %s", genResp.Error.Code, genResp.Error.Message)
-	}
-
-	if len(genResp.Candidates) > 0 && len(genResp.Candidates[0].Content.Parts) > 0 {
-		var sb strings.Builder
-		for _, p := range genResp.Candidates[0].Content.Parts {
-			sb.WriteString(p.Text)
+	// Two attempts per model. Transient upstream states (503 high demand,
+	// 429 quota, 500/502) get one short backoff, then the chain moves on.
+	const maxAttempts = 2
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			if lastErr != nil {
+				return "", lastErr
+			}
+			return "", ctx.Err()
 		}
-		return sb.String(), nil
+
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		if err != nil {
+			return "", sanitizeError(err, key)
+		}
+		httpReq.Header.Set("x-goog-api-key", key)
+		httpReq.Header.Set("Content-Type", "application/json")
+
+		resp, err := g.httpClient.Do(httpReq)
+		if err != nil {
+			lastErr = sanitizeError(err, key)
+			if attempt < maxAttempts {
+				time.Sleep(1200 * time.Millisecond)
+				continue
+			}
+			return "", lastErr
+		}
+
+		status := resp.StatusCode
+		if status != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			msg := strings.TrimSpace(string(body))
+			if len(msg) > 300 {
+				msg = msg[:300]
+			}
+			lastErr = fmt.Errorf("gemini %s HTTP %d: %s", model, status, msg)
+			if attempt < maxAttempts && (status == 503 || status == 500 || status == 429 || status == 502) {
+				time.Sleep(1200 * time.Millisecond)
+				continue
+			}
+			return "", lastErr
+		}
+
+		var genResp GenerateResponse
+		decodeErr := json.NewDecoder(resp.Body).Decode(&genResp)
+		resp.Body.Close()
+		if decodeErr != nil {
+			lastErr = fmt.Errorf("failed to parse Gemini response: %w", decodeErr)
+			if attempt < maxAttempts {
+				time.Sleep(600 * time.Millisecond)
+				continue
+			}
+			return "", lastErr
+		}
+
+		if genResp.Error != nil {
+			return "", fmt.Errorf("Gemini API error (%d): %s", genResp.Error.Code, genResp.Error.Message)
+		}
+
+		if len(genResp.Candidates) > 0 && len(genResp.Candidates[0].Content.Parts) > 0 {
+			var sb strings.Builder
+			for _, p := range genResp.Candidates[0].Content.Parts {
+				if p.Thought {
+					continue
+				}
+				sb.WriteString(p.Text)
+			}
+			if strings.TrimSpace(sb.String()) != "" {
+				return sb.String(), nil
+			}
+			lastErr = fmt.Errorf("empty response from Gemini")
+			return "", lastErr
+		}
+
+		return "", fmt.Errorf("empty response from Gemini")
 	}
 
-	return "", fmt.Errorf("empty response from Gemini")
+	if lastErr == nil {
+		lastErr = fmt.Errorf("gemini request failed")
+	}
+	return "", lastErr
 }
 
 func (g *GeminiClient) GenerateForChat(ctx context.Context, chatKey string, req GenerateRequest) (string, error) {
@@ -953,7 +1044,73 @@ func (g *GeminiClient) GenerateForChat(ctx context.Context, chatKey string, req 
 	if provider == "openrouter" || provider == "groq" {
 		return g.generateOpenAICompatible(ctx, provider, model, req)
 	}
-	return g.generateGemini(ctx, model, req)
+
+	out, err := g.generateGeminiChain(ctx, model, req)
+	if err == nil && strings.TrimSpace(out) != "" {
+		return out, nil
+	}
+
+	// Gemini quota exhausted or all its models down: keep answering through
+	// OpenRouter if a key is present, rather than failing the command.
+	g.mu.RLock()
+	hasOpenRouter := strings.TrimSpace(g.openRouterKey) != ""
+	g.mu.RUnlock()
+	if hasOpenRouter && ctx.Err() == nil {
+		log.Printf("[AI] gemini unavailable (%v) — falling back to openrouter", err)
+		if alt, altErr := g.generateOpenAICompatible(ctx, "openrouter", "", req); altErr == nil {
+			return alt, nil
+		} else {
+			log.Printf("[AI] openrouter fallback failed: %v", altErr)
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("empty response from gemini")
+	}
+	return "", err
+}
+
+// geminiFallbackOrder is tried after the configured model when the first call
+// fails (429 quota on the free tier, 404 for a retired model, or empty output).
+var geminiFallbackOrder = []string{
+	"gemini-4-hydrogen",
+	"gemini-4-helium",
+	"gemini-3.1-flash-lite",
+}
+
+// generateGeminiChain calls Gemini, walking the fallback order on failure.
+func (g *GeminiClient) generateGeminiChain(ctx context.Context, model string, req GenerateRequest) (string, error) {
+	candidates := make([]string, 0, len(geminiFallbackOrder)+1)
+	seen := map[string]bool{}
+	for _, m := range append([]string{model}, geminiFallbackOrder...) {
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		candidates = append(candidates, m)
+	}
+
+	var lastErr error
+	for i, candidate := range candidates {
+		out, err := g.generateGemini(ctx, candidate, req)
+		if err == nil && strings.TrimSpace(out) != "" {
+			if i > 0 {
+				log.Printf("[AI] gemini served by fallback model %s", candidate)
+			}
+			return out, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("empty response from %s", candidate)
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+		log.Printf("[AI] gemini model %s failed: %v", candidate, err)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no gemini model available")
+	}
+	return "", lastErr
 }
 
 func (g *GeminiClient) Generate(ctx context.Context, req GenerateRequest) (string, error) {
