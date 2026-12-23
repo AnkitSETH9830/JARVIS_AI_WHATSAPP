@@ -132,7 +132,13 @@ Everything that still needs a real model (chat, roast, brainrot, summarize,
 OCR, transcribe, catch-up, personas) now answers with a clear
 "AI provider not configured" note instead of failing silently.
 
-## 11. Upstream feature surface (unchanged)
+## 11. Self-vanish audit
+
+`/vanish`, `/ghost` and `/shred` write their own audit row (sender label
+`You (vanished by PrismX)`) because the bot never receives its own revoke frame
+back. `/digest` and `!deleted list` now show self-vanished messages too.
+
+## 12. Upstream feature surface (unchanged)
 
 AI (Gemini / OpenRouter / Groq / Ollama, vision, OCR, catch-up, translate),
 media (stickers, view-once reveal, transcribe, TTS, YouTube audio/video),

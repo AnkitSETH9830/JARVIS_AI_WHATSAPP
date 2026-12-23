@@ -87,6 +87,59 @@ func editToDecoy(cli *whatsmeow.Client, chat types.JID, id string) {
 	_, _ = cli.SendMessage(ctx, chat, edit)
 }
 
+// recordSelfVanish writes an audit row for a message the bot itself revoked.
+// The bot never receives its own revoke frame back, so without this the
+// deleted-message log and /digest stay empty for self-vanished messages.
+func recordSelfVanish(c *CommandContext, msgID, text string) {
+	if store.GlobalPersistent == nil || msgID == "" {
+		return
+	}
+	sender := c.SenderJID.String()
+	if me := selfJID(c); !me.IsEmpty() {
+		sender = me.String()
+	}
+	store.GlobalPersistent.RecordDeleted(store.DeletedMessageAudit{
+		ID:         msgID,
+		ChatJID:    c.ChatJID.String(),
+		ChatName:   c.ChatJID.String(),
+		SenderJID:  sender,
+		SenderName: "You (vanished by PrismX)",
+		PushName:   "You (vanished by PrismX)",
+		Text:       text,
+		DeletedAt:  time.Now(),
+	})
+}
+
+// quotedText pulls the text of the message being replied to.
+func quotedText(c *CommandContext) string {
+	if c.RawMsg == nil || c.RawMsg.Message == nil {
+		return ""
+	}
+	if ext := c.RawMsg.Message.GetExtendedTextMessage(); ext != nil {
+		if q := ext.GetContextInfo().GetQuotedMessage(); q != nil {
+			if t := q.GetConversation(); t != "" {
+				return t
+			}
+			if t := q.GetExtendedTextMessage().GetText(); t != "" {
+				return t
+			}
+			if q.GetImageMessage() != nil {
+				return "[image]"
+			}
+			if q.GetVideoMessage() != nil {
+				return "[video]"
+			}
+			if q.GetAudioMessage() != nil {
+				return "[audio]"
+			}
+			if q.GetDocumentMessage() != nil {
+				return "[document]"
+			}
+		}
+	}
+	return ""
+}
+
 func revokeMessage(cli *whatsmeow.Client, chat, sender types.JID, id string) {
 	if cli == nil || id == "" {
 		return
@@ -121,6 +174,7 @@ func handleVanish(c *CommandContext) (bool, error) {
 			editToDecoy(cli, chat, resp.ID)
 			time.Sleep(400 * time.Millisecond)
 			revokeMessage(cli, chat, types.EmptyJID, resp.ID)
+			recordSelfVanish(c, resp.ID, arg)
 		}()
 		_ = c.React("🫥")
 		return true, nil
@@ -132,9 +186,11 @@ func handleVanish(c *CommandContext) (bool, error) {
 	}
 
 	if isOwnSender(c, sender) {
+		orig := quotedText(c)
 		editToDecoy(c.Client, c.ChatJID, id)
 		time.Sleep(400 * time.Millisecond)
 		revokeMessage(c.Client, c.ChatJID, types.EmptyJID, id)
+		recordSelfVanish(c, id, orig)
 		_ = c.React("🫥")
 		return true, nil
 	}
@@ -184,6 +240,7 @@ func handleGhost(c *CommandContext) (bool, error) {
 		editToDecoy(cli, chat, resp.ID)
 		time.Sleep(400 * time.Millisecond)
 		revokeMessage(cli, chat, types.EmptyJID, resp.ID)
+		recordSelfVanish(c, resp.ID, text)
 	}()
 
 	_ = c.React("⏱️")
@@ -214,6 +271,7 @@ func handleShred(c *CommandContext) (bool, error) {
 			continue
 		}
 		revokeMessage(c.Client, c.ChatJID, types.EmptyJID, rec.ID)
+		recordSelfVanish(c, rec.ID, rec.Text)
 		count++
 		time.Sleep(250 * time.Millisecond)
 	}
