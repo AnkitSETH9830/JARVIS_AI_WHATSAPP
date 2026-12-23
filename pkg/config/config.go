@@ -16,28 +16,28 @@ type PersonaConfig struct {
 }
 
 type Config struct {
-	AIProvider       string
-	GeminiAPIKey     string
-	GeminiModel      string
-	OpenRouterAPIKey string
-	OpenRouterModel  string
-	OpenRouterURL    string
-	GroqAPIKey       string
-	GroqModel        string
-	GroqURL          string
-	DashboardPort    string
-	WorkerPoolSize   int
-	MaxHistoryTurns  int
-	MaxCacheMessages int
-	OwnerJIDs        []string
+	AIProvider            string
+	GeminiAPIKey          string
+	GeminiModel           string
+	OpenRouterAPIKey      string
+	OpenRouterModel       string
+	OpenRouterURL         string
+	GroqAPIKey            string
+	GroqModel             string
+	GroqURL               string
+	DashboardPort         string
+	WorkerPoolSize        int
+	MaxHistoryTurns       int
+	MaxCacheMessages      int
+	OwnerJIDs             []string
 	BaseInstruction       string
 	BaseInstructionFormal string
 	BaseInstructionGenZ   string
 	BaseInstructionSelf   string
 	Personas              map[string]PersonaConfig
-	AutoReplyDMs     bool
-	TimezoneLocation *time.Location
-	TimezoneName     string
+	AutoReplyDMs          bool
+	TimezoneLocation      *time.Location
+	TimezoneName          string
 }
 
 var AppConfig *Config
@@ -166,30 +166,50 @@ Never sound like an AI assistant or chatbot. Never use generic corporate bot gre
 	}
 
 	AppConfig = &Config{
-		AIProvider:       aiProvider,
-		GeminiAPIKey:     os.Getenv("GEMINI_API_KEY"),
-		GeminiModel:      geminiModel,
-		OpenRouterAPIKey: os.Getenv("OPENROUTER_API_KEY"),
-		OpenRouterModel:  openRouterModel,
-		OpenRouterURL:    os.Getenv("OPENROUTER_BASE_URL"),
-		GroqAPIKey:       os.Getenv("GROQ_API_KEY"),
-		GroqModel:        groqModel,
-		GroqURL:          os.Getenv("GROQ_BASE_URL"),
-		DashboardPort:    port,
-		WorkerPoolSize:   16,
-		MaxHistoryTurns:  10,
-		MaxCacheMessages: 2000,
+		AIProvider:            aiProvider,
+		GeminiAPIKey:          os.Getenv("GEMINI_API_KEY"),
+		GeminiModel:           geminiModel,
+		OpenRouterAPIKey:      os.Getenv("OPENROUTER_API_KEY"),
+		OpenRouterModel:       openRouterModel,
+		OpenRouterURL:         os.Getenv("OPENROUTER_BASE_URL"),
+		GroqAPIKey:            os.Getenv("GROQ_API_KEY"),
+		GroqModel:             groqModel,
+		GroqURL:               os.Getenv("GROQ_BASE_URL"),
+		DashboardPort:         port,
+		WorkerPoolSize:        16,
+		MaxHistoryTurns:       10,
+		MaxCacheMessages:      2000,
 		BaseInstruction:       baseInstructionFormal, // Default to formal
 		BaseInstructionFormal: baseInstructionFormal,
 		BaseInstructionGenZ:   baseInstructionGenZ,
 		BaseInstructionSelf:   baseInstructionSelf,
-		Personas:         personas,
-		AutoReplyDMs:     strings.ToLower(os.Getenv("AUTO_REPLY_DMS")) == "true" || strings.ToLower(os.Getenv("AI_AUTO_REPLY_DMS")) == "true",
-		TimezoneLocation: loc,
-		TimezoneName:     tzName,
+		Personas:              personas,
+		AutoReplyDMs:          strings.ToLower(os.Getenv("AUTO_REPLY_DMS")) == "true" || strings.ToLower(os.Getenv("AI_AUTO_REPLY_DMS")) == "true",
+		TimezoneLocation:      loc,
+		TimezoneName:          tzName,
+		OwnerJIDs:             parseOwnerJIDs(os.Getenv("OWNER_JIDS")),
 	}
 
 	return AppConfig
+}
+
+// parseOwnerJIDs splits OWNER_JIDS ("9198...,9199...") into bare user parts.
+func parseOwnerJIDs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		p = strings.Split(p, "@")[0]
+		p = strings.Split(p, ":")[0]
+		p = strings.TrimPrefix(p, "+")
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // GetLocation returns the configured timezone location (defaults to Asia/Kolkata / IST)
