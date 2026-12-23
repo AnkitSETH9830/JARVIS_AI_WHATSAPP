@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>PrismX Companion</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#111823; --panel2:#151d2b; --line:#1e2937;
+    --txt:#e6edf3; --muted:#7d8da1; --accent:#35e0c5; --accent2:#8ef06a;
+    --warn:#ffb454; --bad:#ff5f6d;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--txt);
+    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{padding:14px 14px 40px;max-width:760px;margin:0 auto}
+  header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .logo{width:34px;height:34px;border-radius:10px;
+    background:conic-gradient(from 210deg,var(--accent),#3b82f6,var(--accent2),var(--accent));
+    box-shadow:0 0 18px rgba(53,224,197,.35)}
+  .brand h1{font-size:16px;margin:0;letter-spacing:.08em;text-transform:uppercase}
+  .brand small{display:block;color:var(--muted);font-size:11px;letter-spacing:.04em}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;
+    background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .dot.ok{background:var(--accent);box-shadow:0 0 10px var(--accent)}
+  .dot.bad{background:var(--bad);box-shadow:0 0 10px var(--bad)}
+  .dot.warn{background:var(--warn)}
+
+  .hero{background:linear-gradient(160deg,var(--panel2),var(--panel));border:1px solid var(--line);
+    border-radius:18px;padding:16px;margin-bottom:14px;position:relative;overflow:hidden}
+  .hero::after{content:"";position:absolute;right:-40px;top:-40px;width:160px;height:160px;border-radius:50%;
+    background:radial-gradient(circle,rgba(53,224,197,.16),transparent 70%)}
+  .hero .state{font-size:22px;font-weight:700;letter-spacing:.02em}
+  .hero .sub{color:var(--muted);font-size:13px;margin-top:4px}
+  .hero .user{margin-top:10px;font-size:13px;color:var(--accent)}
+
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:14px}
+  @media(min-width:560px){.grid{grid-template-columns:repeat(4,1fr)}}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px}
+  .stat .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+  .stat .v{font-size:19px;font-weight:700;margin-top:5px;font-variant-numeric:tabular-nums}
+  .stat .u{font-size:11px;color:var(--muted);margin-left:2px;font-weight:500}
+
+  section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:14px}
+  section h2{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+  .kv{display:flex;justify-content:space-between;font-size:13px;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .kv:last-child{border-bottom:none}
+  .kv span:last-child{color:var(--txt);font-variant-numeric:tabular-nums}
+
+  .feed{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto}
+  .item{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .item .top{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+  .item .who{color:var(--accent);font-weight:600}
+  .item .body{margin-top:6px;font-size:14px;line-height:1.4;word-break:break-word;white-space:pre-wrap}
+  .item .chat{font-size:11px;color:var(--muted);margin-top:4px}
+  .badge{font-size:10px;padding:2px 6px;border-radius:6px;background:rgba(255,180,84,.15);color:var(--warn)}
+  .empty{color:var(--muted);font-size:13px;padding:8px 0}
+
+  .log{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.55;
+    max-height:260px;overflow:auto;color:#b9c6d6}
+  .log .lv{color:var(--accent)}
+  .log .ts{color:var(--muted)}
+  footer{display:flex;gap:10px;justify-content:space-between;align-items:center;color:var(--muted);font-size:11px}
+  button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:10px;
+    padding:8px 14px;font-size:12px;cursor:pointer}
+  button:active{transform:scale(.97)}
+  .err{color:var(--bad);font-size:12px;margin-top:8px;display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo"></div>
+    <div>
+      <h1>PrismX Companion</h1>
+      <small>server · status · history</small>
+    </div>
+  </div>
+  <div class="pill"><span id="liveDot" class="dot"></span><span id="liveTxt">connecting</span></div>
+</header>
+
+<div class="hero">
+  <div class="state" id="stateText">—</div>
+  <div class="sub" id="stateSub">waiting for first poll…</div>
+  <div class="user" id="userLine"></div>
+  <div class="err" id="errBox"></div>
+</div>
+
+<div class="grid" id="statGrid"></div>
+
+<section>
+  <h2>Server</h2>
+  <div id="serverKv"></div>
+</section>
+
+<section>
+  <h2>Deleted · Audit history</h2>
+  <div class="feed" id="deletedFeed"><div class="empty">no records yet</div></div>
+</section>
+
+<section>
+  <h2>Live log</h2>
+  <div class="log" id="logBox"></div>
+</section>
+
+<footer>
+  <span id="footTime">—</span>
+  <button id="refreshBtn">Refresh</button>
+</footer>
+
+<script>
+const API = new URLSearchParams(location.search).get('api') || '';
+const $ = id => document.getElementById(id);
+
+function fmtUptime(s){
+  s = Math.max(0, Math.floor(s||0));
+  const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60), sec = s%60;
+  if (d) return d+'d '+h+'h '+m+'m';
+  if (h) return h+'h '+m+'m '+sec+'s';
+  if (m) return m+'m '+sec+'s';
+  return sec+'s';
+}
+function esc(s){ return String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function ago(iso){
+  const t = new Date(iso).getTime();
+  if (isNaN(t)) return '';
+  const s = Math.max(0, Math.floor((Date.now()-t)/1000));
+  if (s < 60) return s+'s ago';
+  if (s < 3600) return Math.floor(s/60)+'m ago';
+  if (s < 86400) return Math.floor(s/3600)+'h ago';
+  return Math.floor(s/86400)+'d ago';
+}
+
+let last = null;
+
+function render(d){
+  last = d;
+  const bot = d.bot || {}, srv = d.server || {}, st = d.storage || {};
+  const conn = bot.connectionState || 'disconnected';
+  const ok = conn === 'connected';
+  $('liveDot').className = 'dot ' + (ok ? 'ok' : 'warn');
+  $('liveTxt').textContent = ok ? 'live' : conn;
+  $('stateText').textContent = bot.isSleeping ? 'Sleeping' : (ok ? 'Online' : 'Offline');
+  $('stateSub').textContent = 'Connection: ' + conn + ' · last activity ' + (bot.lastActivity ? ago(bot.lastActivity) : '—');
+  $('userLine').textContent = bot.user ? ('Linked as +' + bot.user.phone) : 'No WhatsApp session linked';
+
+  const stats = [
+    ['Uptime', fmtUptime(d.uptimeSecs)],
+    ['Cached', (bot.cachedMessages ?? 0)],
+    ['Workers', (bot.activeWorkers ?? 0)],
+    ['Processed', (bot.totalProcessed ?? 0)],
+    ['Deleted log', (st.deletedRecords ?? 0)],
+    ['Media files', (st.mediaFiles ?? 0)],
+    ['Goroutines', (srv.goroutines ?? 0)],
+    ['Heap', (srv.heapMB ?? 0).toFixed(1) + ' MB'],
+  ];
+  $('statGrid').innerHTML = stats.map(([k,v]) =>
+    `<div class="stat"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+
+  const hb = d.heartbeat || {};
+  const kv = [
+    ['Go', srv.go], ['Platform', (srv.os||'') + '/' + (srv.arch||'')],
+    ['CPU', srv.cpus], ['PID', d.process?.pid ?? '—'],
+    ['Mem alloc', (srv.memAllocMB ?? 0).toFixed(1) + ' MB'],
+    ['Mem sys', (srv.memSysMB ?? 0).toFixed(1) + ' MB'],
+    ['Heartbeat', hb.time ? ago(hb.time) : '—'],
+    ['Anti-delete chats', bot.antiDeleteChats ?? 0],
+    ['Contacts', bot.contacts ?? 0],
+  ];
+  $('serverKv').innerHTML = kv.map(([k,v]) =>
+    `<div class="kv"><span>${esc(k)}</span><span>${esc(v ?? '—')}</span></div>`).join('');
+
+  const del = d.deleted || [];
+  $('deletedFeed').innerHTML = del.length ? del.map(x => `
+    <div class="item">
+      <div class="top"><span class="who">${esc(x.sender)}</span><span>${esc(ago(x.deletedAt))}</span></div>
+      <div class="body">${esc(x.text)}</div>
+      <div class="chat">${esc(x.chat)}${x.hasMedia ? ' · <span class="badge">media</span>' : ''}</div>
+    </div>`).join('') : '<div class="empty">no records yet</div>';
+
+  const logs = d.logs || [];
+  $('logBox').innerHTML = logs.length ? logs.map(l =>
+    `<div><span class="ts">${esc((l.timestamp||'').slice(11,19))}</span> <span class="lv">[${esc(l.level)}]</span> ${esc(l.message)}</div>`).join('')
+    : '<div class="empty">no log lines</div>';
+
+  $('footTime').textContent = 'updated ' + new Date().toLocaleTimeString();
+}
+
+async function poll(){
+  try{
+    const res = await fetch(API + '/api/companion/overview', {cache:'no-store'});
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    $('errBox').style.display = 'none';
+    render(d);
+  }catch(e){
+    $('liveDot').className = 'dot bad';
+    $('liveTxt').textContent = 'unreachable';
+    const box = $('errBox');
+    box.style.display = 'block';
+    box.textContent = 'Cannot reach the bot API' + (API ? ' at ' + API : '') + ' — ' + e.message;
+  }
+}
+
+$('refreshBtn').onclick = poll;
+poll();
+setInterval(poll, 5000);
+</script>
+</body>
+</html>

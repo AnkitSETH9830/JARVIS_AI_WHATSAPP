@@ -21,6 +21,7 @@ type CachedMessage struct {
 	MediaType string
 	Timestamp time.Time
 	Raw       *events.Message
+	EditTrail []string
 }
 
 type MessageStore struct {

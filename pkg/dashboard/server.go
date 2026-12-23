@@ -138,6 +138,10 @@ func StartDashboardServer(port string) error {
 	// Logs & Console
 	mux.HandleFunc("/api/logs", handleLogs)
 
+	// PrismX Companion app
+	mux.HandleFunc("/companion", handleCompanionPage)
+	mux.HandleFunc("/api/companion/overview", handleCompanionOverview)
+
 	// Status Reports & Streaks
 	mux.HandleFunc("/api/reports", handleReports)
 	mux.HandleFunc("/api/reports/groups", handleReportGroups)

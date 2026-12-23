@@ -77,6 +77,12 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 		return
 	}
 
+	// 1b. Edit shield: never let a MESSAGE_EDIT frame overwrite the cached original.
+	if isEditMessage(evt) {
+		w.handleEditShield(evt)
+		return
+	}
+
 	chatJID := evt.Info.Chat
 	senderJID := evt.Info.Sender
 	msgID := evt.Info.ID
@@ -118,6 +124,7 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 	lowerText := strings.ToLower(rawText)
 
 	isTrigger := strings.HasPrefix(rawText, "!") ||
+		strings.HasPrefix(rawText, "/") ||
 		strings.HasPrefix(lowerText, "@prism") ||
 		strings.HasPrefix(lowerText, "@bot") ||
 		strings.Contains(lowerText, "@prism") ||

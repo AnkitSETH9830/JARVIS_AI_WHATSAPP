@@ -23,6 +23,14 @@ func RegisterSystemCommands(r *CommandRegistry) {
 	r.RegisterPrefix("!wake", handleWake)
 	r.RegisterPrefix("!antidelete", handleAntiDeleteToggle)
 	r.RegisterPrefix("!features", handleFeaturesToggle)
+	// PrismX slash aliases
+	r.RegisterPrefix("/status", handleStatus)
+	r.RegisterPrefix("/ping", handlePing)
+	r.RegisterPrefix("/help", handleHelp)
+	r.RegisterPrefix("/antidelete", handleAntiDeleteToggle)
+	r.RegisterPrefix("/features", handleFeaturesToggle)
+	r.RegisterPrefix("/sleep", handleSleep)
+	r.RegisterPrefix("/wake", handleWake)
 }
 
 func handleHelp(c *CommandContext) (bool, error) {

@@ -94,3 +94,7 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# PrismX binaries
+prismx
+prismx-*

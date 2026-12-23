@@ -5,6 +5,7 @@ import (
 
 	"context"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"whatsapp-bot/pkg/config"
 	"whatsapp-bot/pkg/dashboard"
 	"whatsapp-bot/pkg/gemini"
+	"whatsapp-bot/pkg/health"
 	"whatsapp-bot/pkg/meowcaller"
 	"whatsapp-bot/pkg/pool"
 	"whatsapp-bot/pkg/scheduler"
@@ -21,10 +23,25 @@ import (
 	"whatsapp-bot/pkg/whatsapp"
 )
 
+// fixDNS pins the pure-Go resolver to a public resolver IP. On Android the
+// CGO-free binary has no /etc/resolv.conf to read and falls back to 127.0.0.1:53.
+func fixDNS() {
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 5 * time.Second}
+			return d.DialContext(ctx, "udp", "8.8.8.8:53")
+		},
+	}
+}
+
 func main() {
-	log.Println("starting PrismBot")
+	fixDNS()
+	log.Println("starting PrismX (PrismWA fork)")
 
 	cfg := config.LoadConfig()
+	stopHeartbeat := health.Start("data", 10*time.Second)
+	defer stopHeartbeat()
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
@@ -58,6 +75,8 @@ func main() {
 	commands.RegisterDeletedCommands(registry)
 	commands.RegisterStatusReportAndDeadlineCommands(registry)
 	commands.RegisterPartyCommands(registry)
+	commands.RegisterStartCommands(registry)
+	commands.RegisterVanishCommands(registry)
 
 	if err := dashboard.StartDashboardServer(cfg.DashboardPort); err != nil {
 		log.Printf("dashboard server failed to start: %v", err)
