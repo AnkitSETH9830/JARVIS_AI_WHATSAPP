@@ -221,8 +221,10 @@ func (c *CommandContext) SendText(text string) error {
 	return err
 }
 
-
 func (c *CommandContext) ReplyTextWithMentions(text string, mentions []string) error {
+	if c.Client == nil {
+		return nil
+	}
 	var ctxInfo *waProto.ContextInfo
 	if c.MsgID != "" && c.RawMsg != nil && c.RawMsg.Message != nil {
 		ctxInfo = &waProto.ContextInfo{
@@ -327,4 +329,3 @@ func (c *CommandContext) ReactToQuoted(emoji string) error {
 	}
 	return c.React(emoji)
 }
-

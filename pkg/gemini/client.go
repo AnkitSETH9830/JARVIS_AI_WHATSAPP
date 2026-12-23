@@ -120,9 +120,9 @@ type GeminiClient struct {
 	maxTurns        int
 	bufPool         sync.Pool
 
-	chatOverrides   map[string]ChatAISetting
-	overridesFile   string
-	globalStyle     string // "formal" (default), "genz", or "self"
+	chatOverrides map[string]ChatAISetting
+	overridesFile string
+	globalStyle   string // "formal" (default), "genz", or "self"
 }
 
 var GlobalClient *GeminiClient
@@ -135,7 +135,7 @@ func NewClient(apiKey, model string) *GeminiClient {
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 20,
 		IdleConnTimeout:     90 * time.Second,
-		DisableCompression: false,
+		DisableCompression:  false,
 	}
 	c := &GeminiClient{
 		provider:    "gemini",
@@ -222,6 +222,19 @@ func (g *GeminiClient) SetProvider(p string) error {
 
 	g.provider = p
 	return nil
+}
+
+// HasKey reports whether any text provider has credentials configured.
+func (g *GeminiClient) HasKey() bool {
+	if g == nil {
+		return false
+	}
+	if strings.EqualFold(g.provider, "ollama") {
+		return true
+	}
+	return strings.TrimSpace(g.apiKey) != "" ||
+		strings.TrimSpace(g.openRouterKey) != "" ||
+		strings.TrimSpace(g.groqKey) != ""
 }
 
 func (g *GeminiClient) GetProvider() string {
@@ -552,7 +565,6 @@ func (g *GeminiClient) GetChatStyleDirect(chatKey string) (style string, hasOver
 	return "", false
 }
 
-
 func (g *GeminiClient) SetBaseURL(url string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -838,7 +850,7 @@ func (g *GeminiClient) generateGemini(ctx context.Context, modelOverride string,
 func (g *GeminiClient) GenerateForChat(ctx context.Context, chatKey string, req GenerateRequest) (string, error) {
 	provider := g.GetChatProvider(chatKey)
 	model := g.GetChatModel(chatKey)
-	if provider == "openrouter" || provider == "groq"  {
+	if provider == "openrouter" || provider == "groq" {
 		return g.generateOpenAICompatible(ctx, provider, model, req)
 	}
 	return g.generateGemini(ctx, model, req)

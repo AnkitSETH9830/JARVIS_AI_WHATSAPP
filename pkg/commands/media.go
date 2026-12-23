@@ -310,6 +310,10 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 		return true, c.ReplyText("Reply to an audio, voice note, or photo with `!transcribe` to analyze.")
 	}
 
+	if os.Getenv("GROQ_API_KEY") == "" && !aiConfigured() {
+		return aiMissing(c)
+	}
+
 	// Use independent background context with sufficient timeout
 	dlCtx, dlCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer dlCancel()
@@ -396,7 +400,6 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 	return true, c.ReplyText(fmt.Sprintf("%s\n\n%s", header, strings.TrimSpace(result)))
 }
 
-
 // -----------------------------------------------------------------------------
 // 3. IMAGE SEARCH (Google Serper API)
 // -----------------------------------------------------------------------------
@@ -411,13 +414,39 @@ func handleImageSearch(c *CommandContext) (bool, error) {
 	_ = c.React("🔍")
 	apiKey := os.Getenv("SERPER_API_KEY")
 	if apiKey == "" {
-		return true, c.ReplyText("SERPER_API_KEY is not configured in .env.")
+		// Keyless fallback: Wikipedia page image.
+		imgURL, title, wErr := freeImageSearch(c.Ctx, query)
+		if wErr != nil {
+			return true, c.ReplyText("No images found for \"" + query + "\".\n(Set SERPER_API_KEY in .env for Google image search.)")
+		}
+		imgData, fErr := fetchRemoteFile(c.Ctx, imgURL)
+		if fErr != nil {
+			return true, c.ReplyText(fmt.Sprintf("Result: %s\n%s", title, imgURL))
+		}
+		uploaded, uErr := c.Client.Upload(context.Background(), imgData, whatsmeow.MediaImage)
+		if uErr != nil {
+			return true, c.ReplyText(fmt.Sprintf("Result: %s\n%s", title, imgURL))
+		}
+		msg := &waProto.Message{
+			ImageMessage: &waProto.ImageMessage{
+				URL:           proto.String(uploaded.URL),
+				DirectPath:    proto.String(uploaded.DirectPath),
+				MediaKey:      uploaded.MediaKey,
+				Mimetype:      proto.String("image/jpeg"),
+				FileEncSHA256: uploaded.FileEncSHA256,
+				FileSHA256:    uploaded.FileSHA256,
+				FileLength:    proto.Uint64(uint64(len(imgData))),
+				Caption:       proto.String(fmt.Sprintf("Image: %s", title)),
+			},
+		}
+		_, sErr := c.Client.SendMessage(c.Ctx, c.ChatJID, msg)
+		return true, sErr
 	}
 
 	reqBody, _ := json.Marshal(map[string]interface{}{
-		"q": query,
-		"gl": "us",
-		"hl": "en",
+		"q":   query,
+		"gl":  "us",
+		"hl":  "en",
 		"num": 3,
 	})
 
@@ -484,9 +513,9 @@ func generateImage(ctx context.Context, prompt string) ([]byte, string, string, 
 
 	// Multi-tier Pollinations pipeline (Fast Sana, FLUX.1, and Turbo)
 	tiers := []struct {
-		name     string
-		url      string
-		timeout  time.Duration
+		name    string
+		url     string
+		timeout time.Duration
 	}{
 		{
 			name:    "Pollinations Fast",
@@ -638,8 +667,6 @@ func handleImagine(c *CommandContext) (bool, error) {
 	}
 	return true, err
 }
-
-
 
 // -----------------------------------------------------------------------------
 // 5. FISH AUDIO TTS
@@ -1605,7 +1632,6 @@ func probeVideoCodecs(ctx context.Context, filePath string) (vcodec, acodec stri
 	return vcodec, acodec, nil
 }
 
-
 func extractVideoThumbnail(ctx context.Context, videoPath string) ([]byte, error) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		return nil, err
@@ -1688,8 +1714,6 @@ func ensureWhatsAppCompatibleVideo(ctx context.Context, inputPath string) (strin
 
 	return inputPath, nil
 }
-
-
 
 // -----------------------------------------------------------------------------
 // 7. STICKER TOOLS (ffmpeg)

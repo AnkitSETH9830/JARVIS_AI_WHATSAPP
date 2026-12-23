@@ -51,7 +51,6 @@ func RegisterAICommands(r *CommandRegistry) {
 	r.RegisterPrefix("!define", handleDefine)
 	r.RegisterPrefix("!dict", handleDefine)
 
-
 	r.RegisterPrefix("!fact", handleFact)
 	r.RegisterPrefix("!mindblown", handleFact)
 	r.RegisterPrefix("!quote", handleQuote)
@@ -449,6 +448,9 @@ No prior chat history is recorded for this chat yet. Text naturally, casually, a
 }
 
 func HandleAIChat(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	_ = c.React("🧠")
 	cleanPrompt := stripAITriggers(c.RawText, c.Client)
 
@@ -615,6 +617,9 @@ func HandleAIChat(c *CommandContext) (bool, error) {
 }
 
 func handlePersona(c *CommandContext, key string, cfg config.PersonaConfig) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	_ = c.React("✨")
 	prompt := strings.TrimSpace(c.RawText)
 	if strings.HasPrefix(strings.ToLower(prompt), strings.ToLower(cfg.Prefix)) {
@@ -747,6 +752,9 @@ func sendMathOrTextResponse(c *CommandContext, text, captionPrefix string) error
 }
 
 func handleOCR(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	var imgMsg *waProto.ImageMessage
 
 	if c.RawMsg.Message.GetImageMessage() != nil {
@@ -785,6 +793,9 @@ func handleOCR(c *CommandContext) (bool, error) {
 }
 
 func handleSummarize(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	var targetText string
 	parts := strings.Fields(c.RawText)
 	if len(parts) > 1 {
@@ -840,6 +851,14 @@ func handleTranslate(c *CommandContext) (bool, error) {
 	ctx, cancel := context.WithTimeout(c.Ctx, 25*time.Second)
 	defer cancel()
 
+	if !aiConfigured() {
+		result, err := freeTranslate(ctx, textToTranslate, targetLang)
+		if err != nil {
+			_ = c.React("❌")
+			return true, c.ReplyText("❌ Translation failed: " + err.Error())
+		}
+		return true, c.ReplyText(fmt.Sprintf("*Translation (%s):*\n\n%s", targetLang, strings.TrimSpace(result)))
+	}
 	result, err := gemini.GlobalClient.Translate(ctx, textToTranslate, targetLang)
 	if err != nil {
 		log.Printf("[Translate] Error: %v", err)
@@ -857,6 +876,12 @@ func handleCalc(c *CommandContext) (bool, error) {
 	}
 
 	expr := strings.Join(parts[1:], " ")
+	if res, err := localCalc(expr); err == nil {
+		return true, c.ReplyText(fmt.Sprintf("🧮 `%s` = *%s*", expr, res))
+	}
+	if !aiConfigured() {
+		return true, c.ReplyText("❌ Could not evaluate that expression.\nTry `!calc 15% of 4500` or `!calc (2+3)*4`.")
+	}
 	ctx, cancel := context.WithTimeout(c.Ctx, 20*time.Second)
 	defer cancel()
 
@@ -877,6 +902,15 @@ func handleDefine(c *CommandContext) (bool, error) {
 	}
 
 	word := parts[1]
+	if !aiConfigured() {
+		ctx, cancel := context.WithTimeout(c.Ctx, 15*time.Second)
+		defer cancel()
+		res, err := freeDefine(ctx, word)
+		if err != nil {
+			return true, c.ReplyText("❌ " + err.Error())
+		}
+		return true, c.ReplyText(res)
+	}
 	ctx, cancel := context.WithTimeout(c.Ctx, 20*time.Second)
 	defer cancel()
 
@@ -901,6 +935,14 @@ func handleWeather(c *CommandContext) (bool, error) {
 	defer cancel()
 
 	_ = c.React("🌤️")
+	if !aiConfigured() {
+		res, err := freeWeather(ctx, city)
+		if err != nil {
+			_ = c.React("❌")
+			return true, c.ReplyText("❌ Could not fetch weather for that place. Try `!weather Kolkata`.")
+		}
+		return true, c.ReplyText(res)
+	}
 	res, err := gemini.GlobalClient.Weather(ctx, city)
 	if err != nil {
 		log.Printf("[Weather] Error: %v", err)
@@ -911,8 +953,10 @@ func handleWeather(c *CommandContext) (bool, error) {
 	return true, c.ReplyText(strings.TrimSpace(res))
 }
 
-
 func handleFact(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return true, c.ReplyText("🧠 " + localFactOrQuote(true))
+	}
 	ctx, cancel := context.WithTimeout(c.Ctx, 20*time.Second)
 	defer cancel()
 
@@ -926,6 +970,9 @@ func handleFact(c *CommandContext) (bool, error) {
 }
 
 func handleQuote(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return true, c.ReplyText("💬 " + localFactOrQuote(false))
+	}
 	ctx, cancel := context.WithTimeout(c.Ctx, 20*time.Second)
 	defer cancel()
 
@@ -939,6 +986,9 @@ func handleQuote(c *CommandContext) (bool, error) {
 }
 
 func handleCatchUp(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	_ = c.React("⏳")
 
 	parts := strings.Fields(c.RawText)
@@ -1023,6 +1073,9 @@ func handleCatchUp(c *CommandContext) (bool, error) {
 }
 
 func handleRoast(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	_ = c.React("🔥")
 	if gemini.GlobalClient == nil {
 		_ = c.React("❌")
@@ -1098,6 +1151,9 @@ Keep it between 2-4 punchy sentences so it hits hard on a mobile screen. Don't b
 }
 
 func handleBrainrot(c *CommandContext) (bool, error) {
+	if !aiConfigured() {
+		return aiMissing(c)
+	}
 	_ = c.React("🧠")
 	if gemini.GlobalClient == nil {
 		_ = c.React("❌")
@@ -1295,7 +1351,7 @@ func handleAIModel(c *CommandContext) (bool, error) {
 			sb.WriteString("• `openai/gpt-oss-20b` (OpenAI 20B ultra-high speed - 1000 t/s)\n")
 			sb.WriteString("• `qwen/qwen3.8-27b` (Qwen 27B high performance - 450 t/s)\n")
 			sb.WriteString("• `minimaxai/minimax-m2.7` (MiniMax 196k context)\n")
-		
+
 		default: // gemini
 			sb.WriteString("• `gemini-3.5-flash-lite` (Fast, multimodal, default)\n")
 			sb.WriteString("• `gemini-2.5-pro` (Complex reasoning)\n")
@@ -1400,6 +1456,3 @@ func handleAIStyle(c *CommandContext) (bool, error) {
 		return true, c.ReplyText("Invalid style. Choose either `!style formal`, `!style genz`, or `!style self` (or `!style reset`).")
 	}
 }
-
-
-

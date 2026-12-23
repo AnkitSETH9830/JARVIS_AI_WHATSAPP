@@ -113,7 +113,26 @@ Client: `pkg/udl/client.go`; command: `pkg/commands/udl.go`.
   older than 120 s so the watchdog can restart it.
 - **`[CMD]` log line** in `data/prismx.log` for every handled command.
 
-## 10. Upstream feature surface (unchanged)
+## 10. Runs with or without AI keys
+
+No `GEMINI_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` needed for the
+utility commands — each falls back to a free, keyless service:
+
+| Command | Fallback | Source |
+|---|---|---|
+| `!calc` `!math` | local arithmetic parser | in-process, no network |
+| `!define` `!dict` | dictionary lookup | api.dictionaryapi.dev |
+| `!weather` `!forecast` | current conditions + today's range | wttr.in |
+| `!tr` `!translate` | text translation | MyMemory API |
+| `!img` `!image` | first Wikipedia page image | en.wikipedia.org API |
+| `!fact` `!mindblown` `!quote` `!motivation` | local curated lists | in-process |
+| `!imagine` `!draw` `!paint` `!genimage` | Pollinations tiers | keyless already |
+
+Everything that still needs a real model (chat, roast, brainrot, summarize,
+OCR, transcribe, catch-up, personas) now answers with a clear
+"AI provider not configured" note instead of failing silently.
+
+## 11. Upstream feature surface (unchanged)
 
 AI (Gemini / OpenRouter / Groq / Ollama, vision, OCR, catch-up, translate),
 media (stickers, view-once reveal, transcribe, TTS, YouTube audio/video),
