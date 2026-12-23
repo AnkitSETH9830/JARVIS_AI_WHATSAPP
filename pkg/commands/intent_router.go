@@ -363,11 +363,11 @@ CRITICAL INSTRUCTIONS:
 		},
 		GenerationConfig: &gemini.GenerationConfig{
 			Temperature:     0.1,
-			MaxOutputTokens: 300,
+			MaxOutputTokens: 200,
 		},
 	}
 
-	respStr, err := gemini.GlobalClient.Generate(ctx, req)
+	respStr, err := gemini.GlobalClient.GenerateWithModel(ctx, "gemini-3.1-flash-lite", "LOW", req)
 	if err != nil {
 		return nil, err
 	}
@@ -431,8 +431,17 @@ func EvaluateUserIntent(ctx context.Context, c *CommandContext, cleanPrompt stri
 		}
 	}
 
+	// Skip LLM classification for explicit AI chat commands — the user already
+	// said "talk to the AI", routing is wasted quota and latency.
+	lower := strings.ToLower(strings.TrimSpace(c.RawText))
+	for _, pref := range []string{"!ai", "!ask", "!q", "!question", "@prism", "@bot"} {
+		if strings.HasPrefix(lower, pref) {
+			return &UserIntent{Intent: "chat", Confidence: 1.0}, nil
+		}
+	}
+
 	// 2. Evaluate with Gemini
-	geminiCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	geminiCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	intent, err := ClassifyIntentWithGemini(geminiCtx, cleanPrompt, hasMedia, hasQuotedMedia, extCtx.QuotedText)

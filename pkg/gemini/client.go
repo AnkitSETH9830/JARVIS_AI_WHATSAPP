@@ -1117,6 +1117,30 @@ func (g *GeminiClient) Generate(ctx context.Context, req GenerateRequest) (strin
 	return g.GenerateForChat(ctx, "", req)
 }
 
+// GenerateWithModel runs a single Gemini call on the given model with an
+// explicit thinking level, bypassing the configured provider chain. Used by
+// the intent router so classification stays cheap and fast.
+func (g *GeminiClient) GenerateWithModel(ctx context.Context, model, thinkingLevel string, req GenerateRequest) (string, error) {
+	if g == nil || strings.TrimSpace(g.apiKey) == "" {
+		return "", fmt.Errorf("GEMINI_API_KEY is not configured")
+	}
+	if thinkingLevel == "" {
+		thinkingLevel = "LOW"
+	}
+	genCfg := GenerationConfig{}
+	if req.GenerationConfig != nil {
+		genCfg = *req.GenerationConfig
+	}
+	if genCfg.ThinkingConfig == nil {
+		genCfg.ThinkingConfig = &ThinkingConfig{ThinkingLevel: thinkingLevel}
+	}
+	req.GenerationConfig = &genCfg
+
+	// Temporarily override the configured model for this call by passing it as
+	// the modelOverride to generateGemini (which uses modelOverride when set).
+	return g.generateGemini(ctx, model, req)
+}
+
 func (g *GeminiClient) Chat(ctx context.Context, chatKey, prompt, systemInstruction string) (string, error) {
 	return g.ChatWithMedia(ctx, chatKey, prompt, systemInstruction, "", nil)
 }
