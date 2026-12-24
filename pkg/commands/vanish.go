@@ -98,10 +98,16 @@ func recordSelfVanish(c *CommandContext, msgID, text string) {
 	if me := selfJID(c); !me.IsEmpty() {
 		sender = me.String()
 	}
+	chatName := c.ChatJID.String()
+	if store.GlobalStore != nil {
+		if n := store.GlobalStore.GetContact(c.ChatJID.String()); n != "" {
+			chatName = n
+		}
+	}
 	store.GlobalPersistent.RecordDeleted(store.DeletedMessageAudit{
 		ID:         msgID,
 		ChatJID:    c.ChatJID.String(),
-		ChatName:   c.ChatJID.String(),
+		ChatName:   chatName,
 		SenderJID:  sender,
 		SenderName: "You (vanished by PrismX)",
 		PushName:   "You (vanished by PrismX)",
@@ -248,10 +254,15 @@ func handleGhost(c *CommandContext) (bool, error) {
 }
 
 func handleShred(c *CommandContext) (bool, error) {
-	if c.Client == nil || store.GlobalPersistent == nil {
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
+	if priv.Client == nil || store.GlobalPersistent == nil {
 		return true, nil
 	}
 
+	targetChat := priv.EffectiveTargetChat()
 	fields := strings.Fields(strings.TrimSpace(c.RawText))
 	n := 5
 	if len(fields) > 1 {
@@ -263,18 +274,21 @@ func handleShred(c *CommandContext) (bool, error) {
 		n = 50
 	}
 
-	records := store.GlobalPersistent.GetRecentChatHistoryPersistent(c.ChatJID.String(), 200, c.MsgID)
+	records := store.GlobalPersistent.GetRecentChatHistoryPersistent(targetChat.String(), 200, c.MsgID)
 	count := 0
 	for i := len(records) - 1; i >= 0 && count < n; i-- {
 		rec := records[i]
 		if rec == nil || !rec.IsFromMe || rec.ID == "" || rec.ID == c.MsgID {
 			continue
 		}
-		revokeMessage(c.Client, c.ChatJID, types.EmptyJID, rec.ID)
-		recordSelfVanish(c, rec.ID, rec.Text)
+		// Edit-to-decoy before revoking so stock PrismWA's anti-delete cache is overwritten.
+		editToDecoy(priv.Client, targetChat, rec.ID)
+		time.Sleep(200 * time.Millisecond)
+		revokeMessage(priv.Client, targetChat, types.EmptyJID, rec.ID)
+		recordSelfVanish(&CommandContext{Client: priv.Client, ChatJID: targetChat, SenderJID: priv.SenderJID}, rec.ID, rec.Text)
 		count++
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	return true, c.ReplyText(fmt.Sprintf("🗑️ Shredded *%d* of your recent messages.", count))
+	return true, priv.ReplyText(fmt.Sprintf("🗑️ Shredded *%d* of your recent messages (decoy-edited first).", count))
 }

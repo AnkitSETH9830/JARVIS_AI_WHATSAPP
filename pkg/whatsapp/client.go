@@ -37,7 +37,25 @@ var (
 	GlobalWA        *WhatsAppService
 	callerLogMu     sync.RWMutex
 	onCallerLogFunc func(level, msg string)
+	eventLogMu      sync.RWMutex
+	onEventLogFunc  func(level, msg string)
 )
+
+// SetEventLogHandler registers a callback for WhatsApp lifecycle, command, and shield events.
+func SetEventLogHandler(fn func(level, msg string)) {
+	eventLogMu.Lock()
+	defer eventLogMu.Unlock()
+	onEventLogFunc = fn
+}
+
+func emitEventLog(level, msg string) {
+	eventLogMu.RLock()
+	fn := onEventLogFunc
+	eventLogMu.RUnlock()
+	if fn != nil {
+		fn(level, msg)
+	}
+}
 
 // SetCallerLogHandler registers a callback for low-level meowcaller VoIP events
 func SetCallerLogHandler(fn func(level, msg string)) {
@@ -236,6 +254,7 @@ func (w *WhatsAppService) requestPairCode(phone string) {
 	w.pairCodeAt = time.Now()
 	w.connectionState = "pair_code_pending"
 	w.mu.Unlock()
+	emitEventLog("INFO", "[WA] New pairing code generated")
 	fmt.Println("WhatsApp pairing code:", code)
 }
 

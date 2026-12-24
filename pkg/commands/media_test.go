@@ -175,3 +175,128 @@ func TestVideoCompatibility_TranscodeAndThumb(t *testing.T) {
 	}
 }
 
+func TestSplitTextForTTS(t *testing.T) {
+	long := "aniket really pulled up looking like a Walmart clearance barcode with -10,000 aura and zero rizz. Bro is so terminally cooked that even the random username generator had a skill issue trying to give him a personality. Delete this tragic NPC burner account and go touch grass before the algorithm permanently shadows your existence."
+	chunks := splitTextForTTS(long, 180)
+	if len(chunks) < 2 {
+		t.Fatalf("expected long text to be split into >=2 chunks, got %d", len(chunks))
+	}
+	for i, ch := range chunks {
+		if len([]rune(ch)) > 180 {
+			t.Errorf("chunk %d exceeds 180 runes (%d): %q", i, len([]rune(ch)), ch)
+		}
+	}
+}
+
+func TestParseMediaSearchChoice(t *testing.T) {
+	valid := map[string]int{
+		"1":        1,
+		" 3 ":      3,
+		"10":       10,
+		"Play 1":   1,
+		"play 3":   3,
+		"SONG 5":   5,
+		"video 2":  2,
+		"select 4": 4,
+		"pick 1":   1,
+	}
+	for input, want := range valid {
+		got, ok := parseMediaSearchChoice(input)
+		if !ok || got != want {
+			t.Errorf("parseMediaSearchChoice(%q) = (%d, %v), want (%d, true)", input, got, ok, want)
+		}
+	}
+	invalid := []string{"", "0", "11", "play", "play 0", "play 11", "hello 1", "play song", "!play 1"}
+	for _, input := range invalid {
+		if got, ok := parseMediaSearchChoice(input); ok {
+			t.Errorf("parseMediaSearchChoice(%q) = (%d, true), want false", input, got)
+		}
+	}
+}
+
+func TestHasPendingMediaSearchAndTokenCleanup(t *testing.T) {
+	chat := "99999999@lid"
+	sender := "99999999@lid"
+	tok := "testtok123"
+	s := &PendingMediaSearch{
+		Token:     tok,
+		ChatJID:   chat,
+		SenderJID: sender,
+		Query:     "tum se tum tak",
+		Results:   []SongSearchResult{{ID: "abc", Title: "Song A"}},
+		ExpiresAt: time.Now().Add(5 * time.Minute),
+	}
+	mediaSearchMu.Lock()
+	pendingMediaSearch[chat+":"+sender] = s
+	pendingMediaSearch[chat] = s
+	tokenToMediaSearch[tok] = s
+	mediaSearchMu.Unlock()
+
+	if !HasPendingMediaSearch(chat, sender) {
+		t.Fatalf("expected HasPendingMediaSearch to return true")
+	}
+	clearPendingSearch(&CommandContext{}, s)
+	if HasPendingMediaSearch(chat, sender) {
+		t.Fatalf("expected HasPendingMediaSearch to return false after clear")
+	}
+	mediaSearchMu.RLock()
+	_, exists := tokenToMediaSearch[tok]
+	mediaSearchMu.RUnlock()
+	if exists {
+		t.Fatalf("expected tokenToMediaSearch entry to be removed after clear")
+	}
+}
+
+func TestTTSFallbackLang(t *testing.T) {
+	cases := map[string]string{
+		"amitabh_bachchan": "hi",
+		"sharukh_khan":     "hi",
+		"shahrukh_khan":    "hi",
+		"modi":             "hi",
+		"zero2_jp":         "ja",
+		"trump":            "en",
+		"sreyan":           "en",
+		"fr":               "fr",
+	}
+	for k, want := range cases {
+		if got := ttsFallbackLang(k); got != want {
+			t.Errorf("ttsFallbackLang(%q) = %q, want %q", k, got, want)
+		}
+	}
+}
+
+func TestNormalizeAudioMimeAndEnglishTranscribe(t *testing.T) {
+	if got := normalizeAudioMimeForGemini("audio/ogg; codecs=opus"); got != "audio/ogg" {
+		t.Fatalf("got %q, want audio/ogg", got)
+	}
+	if got := normalizeAudioMimeForGemini(""); got != "audio/ogg" {
+		t.Fatalf("got %q, want audio/ogg", got)
+	}
+	for _, yes := range []string{"!toen", "/toen", "!voiceen", "!audioen", "!listen", "!transcribe en", "!analyze english"} {
+		if !isEnglishOnlyTranscribeCmd(yes) {
+			t.Errorf("expected %q to trigger english-only mode", yes)
+		}
+	}
+	for _, no := range []string{"!transcribe", "!analyze", "!transcribe summarize"} {
+		if isEnglishOnlyTranscribeCmd(no) {
+			t.Errorf("expected %q not to trigger english-only mode", no)
+		}
+	}
+}
+
+func TestYouTubeHubChoiceWordsAndActionUI(t *testing.T) {
+	for word, want := range map[string]int{"yt 1": 1, "watch 2": 2, "music 3": 3, "ytm 4": 4} {
+		got, ok := parseMediaSearchChoice(word)
+		if !ok || got != want {
+			t.Errorf("parseMediaSearchChoice(%q) = (%d, %v), want (%d, true)", word, got, ok, want)
+		}
+	}
+	secs, btns := buildMediaActionUI("tok99", 2)
+	if len(btns) != 4 || len(secs) != 1 || len(secs[0].Rows) != 4 {
+		t.Fatalf("expected 4 action buttons & rows, got btns=%d secs=%+v", len(btns), secs)
+	}
+	if btns[0].ID != "prismx:ytact:tok99:2:720" || btns[3].ID != "prismx:ytact:tok99:2:save" {
+		t.Fatalf("unexpected action button IDs: %+v", btns)
+	}
+}
+

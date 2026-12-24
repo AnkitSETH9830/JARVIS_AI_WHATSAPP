@@ -707,6 +707,95 @@ func (ps *PersistentStore) RecordBotMessage(id, chatJID, text string) error {
 	return nil
 }
 
+// GetBotMessagesForChat returns IDs of messages sent by the bot in chatJID (newest first).
+func (ps *PersistentStore) GetBotMessagesForChat(chatJID string, limit int) []string {
+	if limit <= 0 {
+		limit = 100
+	}
+	cleanedChat := cleanJID(chatJID)
+	seen := make(map[string]bool)
+	out := make([]string, 0, limit)
+
+	ps.mu.RLock()
+	db := ps.db
+	ps.mu.RUnlock()
+
+	if db != nil {
+		rows, err := db.Query(`
+			SELECT id FROM chat_messages
+			WHERE chat_jid = ? AND is_bot = 1
+			ORDER BY timestamp DESC
+			LIMIT ?
+		`, cleanedChat, limit)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err == nil && id != "" && !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+		}
+	}
+
+	ps.mu.RLock()
+	if list, ok := ps.chatHistory[cleanedChat]; ok {
+		for i := len(list) - 1; i >= 0 && len(out) < limit; i-- {
+			m := list[i]
+			if m != nil && m.IsBot && m.ID != "" && !seen[m.ID] {
+				seen[m.ID] = true
+				out = append(out, m.ID)
+			}
+		}
+	}
+	ps.mu.RUnlock()
+	return out
+}
+
+// RemoveChatMessages deletes revoked bot message records from SQLite and memory.
+func (ps *PersistentStore) RemoveChatMessages(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	idSet := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			idSet[id] = true
+		}
+	}
+
+	ps.mu.Lock()
+	for id := range idSet {
+		delete(ps.botMsgIDs, id)
+	}
+	for chat, list := range ps.chatHistory {
+		filtered := list[:0]
+		for _, m := range list {
+			if m != nil && !idSet[m.ID] {
+				filtered = append(filtered, m)
+			}
+		}
+		ps.chatHistory[chat] = filtered
+	}
+	db := ps.db
+	ps.mu.Unlock()
+
+	if db != nil {
+		tx, err := db.Begin()
+		if err == nil {
+			stmt, prepErr := tx.Prepare(`DELETE FROM chat_messages WHERE id = ?`)
+			if prepErr == nil {
+				for id := range idSet {
+					_, _ = stmt.Exec(id)
+				}
+				_ = stmt.Close()
+			}
+			_ = tx.Commit()
+		}
+	}
+}
+
 func (ps *PersistentStore) IsBotMessage(id string) bool {
 	if id == "" {
 		return false

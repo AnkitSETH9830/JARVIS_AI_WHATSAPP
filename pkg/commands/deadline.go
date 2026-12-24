@@ -65,6 +65,9 @@ func HandleSetDeadline(c *CommandContext) (bool, error) {
 	}
 
 	// Upload image and send preview to chat
+	if c.Client == nil {
+		return true, c.ReplyText(fmt.Sprintf("✅ Deadline set for *%s* on *%s*.", title, targetDateStr))
+	}
 	uploaded, upErr := c.Client.Upload(context.Background(), jpegBytes, whatsmeow.MediaImage)
 	if upErr == nil {
 		caption := fmt.Sprintf("🎯 *Countdown Configured: %s*\n📅 *Target Date:* %s\n", title, targetDateStr)
@@ -115,6 +118,9 @@ func HandleDeadline(c *CommandContext) (bool, error) {
 		return true, c.ReplyText(fmt.Sprintf("Failed to generate countdown preview: %v", err))
 	}
 
+	if c.Client == nil {
+		return true, c.ReplyText(fmt.Sprintf("🎯 *Group Deadline:* %s\n📅 *Target Date:* %s", cfg.Title, cfg.TargetDate))
+	}
 	uploaded, err := c.Client.Upload(context.Background(), jpegBytes, whatsmeow.MediaImage)
 	if err != nil {
 		return true, c.ReplyText(fmt.Sprintf("🎯 *Group Deadline:* %s\n📅 *Target Date:* %s", cfg.Title, cfg.TargetDate))
@@ -158,6 +164,9 @@ func HandleUpdatePFP(c *CommandContext) (bool, error) {
 		return true, c.ReplyText(fmt.Sprintf("Failed to generate countdown graphic: %v", err))
 	}
 
+	if c.Client == nil {
+		return true, c.ReplyText("WhatsApp client is not connected.")
+	}
 	pictureID, err := c.Client.SetGroupPhoto(c.Ctx, c.ChatJID, jpegBytes)
 	if err != nil {
 		return true, c.ReplyText(fmt.Sprintf("⚠️ Failed to update group icon: %v\n(Please ensure the bot has Admin privileges in this group).", err))

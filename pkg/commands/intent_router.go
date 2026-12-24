@@ -434,7 +434,7 @@ func EvaluateUserIntent(ctx context.Context, c *CommandContext, cleanPrompt stri
 	// Skip LLM classification for explicit AI chat commands — the user already
 	// said "talk to the AI", routing is wasted quota and latency.
 	lower := strings.ToLower(strings.TrimSpace(c.RawText))
-	for _, pref := range []string{"!ai", "!ask", "!q", "!question", "@prism", "@bot"} {
+	for _, pref := range []string{"!ai", "!ask", "!q", "!question", "/ai", "/ask", "/q", "@prism", "@bot"} {
 		if strings.HasPrefix(lower, pref) {
 			return &UserIntent{Intent: "chat", Confidence: 1.0}, nil
 		}

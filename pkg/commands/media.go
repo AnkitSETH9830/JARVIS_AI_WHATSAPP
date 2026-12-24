@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"whatsapp-bot/pkg/gemini"
+	"whatsapp-bot/pkg/udl"
 )
 
 var voiceIDs = map[string]string{
@@ -75,9 +76,15 @@ func RegisterMediaCommands(r *CommandRegistry) {
 	r.RegisterPrefix("!rv", handleViewOnce)
 	r.RegisterPrefix("!resend", handleViewOnce)
 
-	// Transcribe
+	// Transcribe & Voice → English (Bengali, Hindi, English, Benglish, Hinglish → English)
 	r.RegisterPrefix("!transcribe", handleTranscribe)
 	r.RegisterPrefix("!analyze", handleTranscribe)
+	r.RegisterPrefix("!toen", handleTranscribeEnglish)
+	r.RegisterPrefix("/toen", handleTranscribeEnglish)
+	r.RegisterPrefix("!voiceen", handleTranscribeEnglish)
+	r.RegisterPrefix("!audioen", handleTranscribeEnglish)
+	r.RegisterPrefix("!trvoice", handleTranscribeEnglish)
+	r.RegisterPrefix("!listen", handleTranscribeEnglish)
 
 	// Image Search
 	r.RegisterPrefix("!img", handleImageSearch)
@@ -93,17 +100,22 @@ func RegisterMediaCommands(r *CommandRegistry) {
 	r.RegisterPrefix("!tts", handleTTS)
 	r.RegisterPrefix("!voices", handleVoicesList)
 
-	// Media Downloader (yt-dlp)
+	// Media Downloader (yt-dlp + YouTube / YouTube Music / Spotify hub)
 	r.RegisterPrefix("!play", handlePlayMusic)
 	r.RegisterPrefix("!song", handlePlayMusic)
 	r.RegisterPrefix("!video", handlePlayVideo)
+	r.RegisterPrefix("!yt", handleYouTubeHub)
+	r.RegisterPrefix("/yt", handleYouTubeHub)
+	r.RegisterPrefix("!youtube", handleYouTubeHub)
+	r.RegisterPrefix("!watch", handleYouTubeHub)
+	r.RegisterPrefix("!search", handleYouTubeHub)
+	r.RegisterPrefix("!ytm", handleMusicHub)
+	r.RegisterPrefix("!music", handleMusicHub)
+	r.RegisterPrefix("!spotify", handleMusicHub)
 	r.RegisterPrefix("!select", handleSelectMedia)
 	r.RegisterPrefix("!pick", handleSelectMedia)
 
-	r.Register(func(text string) bool {
-		t := strings.TrimSpace(text)
-		return len(t) == 1 && t[0] >= '1' && t[0] <= '5'
-	}, handleNumberSelect)
+	r.Register(IsMediaSearchReply, handleNumberSelect)
 
 	// Sticker & Media Conversion Tools
 	r.RegisterPrefix("!sticker", handleSticker)
@@ -122,42 +134,116 @@ func RegisterMediaCommands(r *CommandRegistry) {
 // 1. VIEW ONCE REVEAL
 // -----------------------------------------------------------------------------
 
+// extractMediaFromMsg unwraps regular and all view-once wrappers including
+// ViewOnceMessageV2Extension (commonly used for view-once voice notes).
+func extractViewOnceMedia(msg *waProto.Message) (img *waProto.ImageMessage, vid *waProto.VideoMessage, aud *waProto.AudioMessage) {
+	if msg == nil {
+		return nil, nil, nil
+	}
+	if vo := msg.GetViewOnceMessage(); vo != nil && vo.GetMessage() != nil {
+		inner := vo.GetMessage()
+		if inner.GetImageMessage() != nil || inner.GetVideoMessage() != nil || inner.GetAudioMessage() != nil {
+			return inner.GetImageMessage(), inner.GetVideoMessage(), inner.GetAudioMessage()
+		}
+	}
+	if vo2 := msg.GetViewOnceMessageV2(); vo2 != nil && vo2.GetMessage() != nil {
+		inner := vo2.GetMessage()
+		if inner.GetImageMessage() != nil || inner.GetVideoMessage() != nil || inner.GetAudioMessage() != nil {
+			return inner.GetImageMessage(), inner.GetVideoMessage(), inner.GetAudioMessage()
+		}
+	}
+	if voExt := msg.GetViewOnceMessageV2Extension(); voExt != nil && voExt.GetMessage() != nil {
+		inner := voExt.GetMessage()
+		if inner.GetImageMessage() != nil || inner.GetVideoMessage() != nil || inner.GetAudioMessage() != nil {
+			return inner.GetImageMessage(), inner.GetVideoMessage(), inner.GetAudioMessage()
+		}
+	}
+	return msg.GetImageMessage(), msg.GetVideoMessage(), msg.GetAudioMessage()
+}
+
+func findCachedMediaByID(stanzaID string) string {
+	if stanzaID == "" {
+		return ""
+	}
+	for _, ext := range []string{".jpg", ".jpeg", ".png", ".mp4", ".ogg", ".opus", ".m4a", ".mp3", ".webp"} {
+		p := filepath.Join("data", "media", "msg_"+stanzaID+ext)
+		if info, err := os.Stat(p); err == nil && info.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
 func handleViewOnce(c *CommandContext) (bool, error) {
-	quoted := c.RawMsg.Message.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage()
+	// Route revealed view-once media privately to the owner's "Message yourself"
+	// chat so revealing inside a DM or group leaves zero trace there.
+	if c.IsSenderOwner() {
+		if priv, ok := preparePrivateContext(c); ok {
+			c = priv
+		}
+	}
+
+	var ctxInfo *waProto.ContextInfo
+	var quoted *waProto.Message
+	if c.RawMsg != nil && c.RawMsg.Message != nil {
+		if ext := c.RawMsg.Message.GetExtendedTextMessage(); ext != nil {
+			ctxInfo = ext.GetContextInfo()
+			quoted = ctxInfo.GetQuotedMessage()
+		}
+	}
+
 	var targetImg *waProto.ImageMessage
 	var targetVid *waProto.VideoMessage
 	var targetAud *waProto.AudioMessage
-
 	if quoted != nil {
-		if quoted.GetViewOnceMessage() != nil {
-			inner := quoted.GetViewOnceMessage().GetMessage()
-			targetImg = inner.GetImageMessage()
-			targetVid = inner.GetVideoMessage()
-			targetAud = inner.GetAudioMessage()
-		} else if quoted.GetViewOnceMessageV2() != nil {
-			inner := quoted.GetViewOnceMessageV2().GetMessage()
-			targetImg = inner.GetImageMessage()
-			targetVid = inner.GetVideoMessage()
-			targetAud = inner.GetAudioMessage()
-		} else {
-			targetImg = quoted.GetImageMessage()
-			targetVid = quoted.GetVideoMessage()
-			targetAud = quoted.GetAudioMessage()
-		}
-	} else if c.RawMsg.Message.GetViewOnceMessage() != nil {
-		inner := c.RawMsg.Message.GetViewOnceMessage().GetMessage()
-		targetImg = inner.GetImageMessage()
-		targetVid = inner.GetVideoMessage()
-		targetAud = inner.GetAudioMessage()
-	} else if c.RawMsg.Message.GetViewOnceMessageV2() != nil {
-		inner := c.RawMsg.Message.GetViewOnceMessageV2().GetMessage()
-		targetImg = inner.GetImageMessage()
-		targetVid = inner.GetVideoMessage()
-		targetAud = inner.GetAudioMessage()
+		targetImg, targetVid, targetAud = extractViewOnceMedia(quoted)
+	} else if c.RawMsg != nil && c.RawMsg.Message != nil {
+		targetImg, targetVid, targetAud = extractViewOnceMedia(c.RawMsg.Message)
 	}
 
 	if targetImg == nil && targetVid == nil && targetAud == nil {
-		return true, c.ReplyText("Reply to a view-once photo, video, or voice note with !vo to reveal it.")
+		// Cache fallback: WhatsApp Android often strips quoted view-once media after opening.
+		if cachedPath := findCachedMediaByID(ctxInfo.GetStanzaID()); cachedPath != "" {
+			if data, err := os.ReadFile(cachedPath); err == nil && len(data) > 0 {
+				ext := strings.ToLower(filepath.Ext(cachedPath))
+				switch ext {
+				case ".jpg", ".jpeg", ".png":
+					if up, upErr := c.Client.Upload(context.Background(), data, whatsmeow.MediaImage); upErr == nil {
+						_, err = c.Client.SendMessage(c.Ctx, c.ChatJID, &waProto.Message{
+							ImageMessage: &waProto.ImageMessage{
+								URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath), MediaKey: up.MediaKey,
+								Mimetype: proto.String("image/jpeg"), FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256,
+								FileLength: proto.Uint64(uint64(len(data))), Caption: proto.String("👁️ *Revealed View-Once Photo (from cache)*"),
+							},
+						})
+						return true, err
+					}
+				case ".mp4":
+					if up, upErr := c.Client.Upload(context.Background(), data, whatsmeow.MediaVideo); upErr == nil {
+						_, err = c.Client.SendMessage(c.Ctx, c.ChatJID, &waProto.Message{
+							VideoMessage: &waProto.VideoMessage{
+								URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath), MediaKey: up.MediaKey,
+								Mimetype: proto.String("video/mp4"), FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256,
+								FileLength: proto.Uint64(uint64(len(data))), Caption: proto.String("👁️ *Revealed View-Once Video (from cache)*"),
+							},
+						})
+						return true, err
+					}
+				case ".ogg", ".opus", ".m4a", ".mp3":
+					if up, upErr := c.Client.Upload(context.Background(), data, whatsmeow.MediaAudio); upErr == nil {
+						_, err = c.Client.SendMessage(c.Ctx, c.ChatJID, &waProto.Message{
+							AudioMessage: &waProto.AudioMessage{
+								URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath), MediaKey: up.MediaKey,
+								Mimetype: proto.String(audioMimeForExt(ext)), FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256,
+								FileLength: proto.Uint64(uint64(len(data))),
+							},
+						})
+						return true, err
+					}
+				}
+			}
+		}
+		return true, c.ReplyText("Reply to a view-once photo, video, or voice note with `!vo` to reveal it.\n_(Note: all incoming view-once media is also auto-saved to your Message yourself chat.)_")
 	}
 
 	if targetImg != nil {
@@ -219,14 +305,45 @@ func handleViewOnce(c *CommandContext) (bool, error) {
 		return true, err
 	}
 
-	return true, c.ReplyText("Revealed view-once media.")
+	if targetAud != nil {
+		data, err := c.Client.Download(c.Ctx, targetAud)
+		if err != nil {
+			return true, c.ReplyText(fmt.Sprintf("Failed to download view-once audio: %v", err))
+		}
+		uploaded, err := c.Client.Upload(context.Background(), data, whatsmeow.MediaAudio)
+		if err != nil {
+			return true, c.ReplyText(fmt.Sprintf("Failed to upload audio: %v", err))
+		}
+		mime := targetAud.GetMimetype()
+		if mime == "" {
+			mime = "audio/ogg; codecs=opus"
+		}
+		_ = c.React("👁️")
+		audMsg := &waProto.AudioMessage{
+			URL:           proto.String(uploaded.URL),
+			DirectPath:    proto.String(uploaded.DirectPath),
+			MediaKey:      uploaded.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileEncSHA256: uploaded.FileEncSHA256,
+			FileSHA256:    uploaded.FileSHA256,
+			FileLength:    proto.Uint64(uint64(len(data))),
+			PTT:           proto.Bool(targetAud.GetPTT()),
+		}
+		if secs := targetAud.GetSeconds(); secs > 0 {
+			audMsg.Seconds = proto.Uint32(secs)
+		}
+		_, err = c.Client.SendMessage(c.Ctx, c.ChatJID, &waProto.Message{AudioMessage: audMsg})
+		return true, err
+	}
+
+	return true, c.ReplyText("No view-once media found to reveal.")
 }
 
 // -----------------------------------------------------------------------------
 // 2. TRANSCRIBE & MULTIMODAL MEDIA ANALYSIS
 // -----------------------------------------------------------------------------
 
-func transcribeAudioGroq(ctx context.Context, audioData []byte, mimeType string) (string, error) {
+func transcribeAudioGroq(ctx context.Context, audioData []byte, mimeType string, englishOnly bool) (string, error) {
 	apiKey := os.Getenv("GROQ_API_KEY")
 	if apiKey == "" {
 		return "", errors.New("GROQ_API_KEY is not configured")
@@ -258,7 +375,11 @@ func transcribeAudioGroq(ctx context.Context, audioData []byte, mimeType string)
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.groq.com/openai/v1/audio/transcriptions", body)
+	endpoint := "https://api.groq.com/openai/v1/audio/transcriptions"
+	if englishOnly {
+		endpoint = "https://api.groq.com/openai/v1/audio/translations"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return "", err
 	}
@@ -293,21 +414,78 @@ func transcribeAudioGroq(ctx context.Context, audioData []byte, mimeType string)
 	return strings.TrimSpace(res.Text), nil
 }
 
+const englishVoicePrompt = `Listen carefully to this voice note or audio. The speaker may use Bengali, Hindi, English, Benglish (Bengali mixed with English), or Hinglish (Hindi mixed with English), for example:
+- "ki re kemon achis bhalo toh" -> "Hey, how are you? Doing well?"
+- "kaisa hai bhai acha hai na, homework hua" -> "How are you bro, doing well? Did you finish your homework?"
+
+Translate and output ONLY the natural, accurate English meaning as plain English text.
+Rules:
+- Output English text ONLY (no Bengali script, no Devanagari/Hindi script, no original transcript, no labels, no extra commentary).
+- Keep names, numbers, and intent accurate.
+- Keep sentences natural and clear.`
+
+func normalizeAudioMimeForGemini(mime string) string {
+	m := strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	if m == "" {
+		return "audio/ogg"
+	}
+	return m
+}
+
+func isEnglishOnlyTranscribeCmd(raw string) bool {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(raw)))
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "!toen", "/toen", "!voiceen", "!audioen", "!trvoice", "!listen":
+		return true
+	}
+	if len(fields) >= 2 && (fields[0] == "!transcribe" || fields[0] == "!analyze") {
+		if fields[1] == "en" || fields[1] == "eng" || fields[1] == "english" {
+			return true
+		}
+	}
+	return false
+}
+
+func handleTranscribeEnglish(c *CommandContext) (bool, error) {
+	return runTranscribe(c, true)
+}
+
 func handleTranscribe(c *CommandContext) (bool, error) {
-	quoted := c.RawMsg.Message.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage()
+	return runTranscribe(c, isEnglishOnlyTranscribeCmd(c.RawText))
+}
+
+func runTranscribe(c *CommandContext, englishOnly bool) (bool, error) {
+	var ctxInfo *waProto.ContextInfo
+	var quoted *waProto.Message
+	if c.RawMsg != nil && c.RawMsg.Message != nil {
+		if ext := c.RawMsg.Message.GetExtendedTextMessage(); ext != nil {
+			ctxInfo = ext.GetContextInfo()
+			quoted = ctxInfo.GetQuotedMessage()
+		}
+	}
+
 	var audMsg *waProto.AudioMessage
 	var imgMsg *waProto.ImageMessage
 
 	if quoted != nil {
-		audMsg = quoted.GetAudioMessage()
-		imgMsg = quoted.GetImageMessage()
-	} else {
-		audMsg = c.RawMsg.Message.GetAudioMessage()
-		imgMsg = c.RawMsg.Message.GetImageMessage()
+		imgMsg, _, audMsg = extractViewOnceMedia(quoted)
+	} else if c.RawMsg != nil && c.RawMsg.Message != nil {
+		imgMsg, _, audMsg = extractViewOnceMedia(c.RawMsg.Message)
 	}
 
-	if audMsg == nil && imgMsg == nil {
-		return true, c.ReplyText("Reply to an audio, voice note, or photo with `!transcribe` to analyze.")
+	cachedPath := ""
+	if audMsg == nil && imgMsg == nil && ctxInfo != nil {
+		cachedPath = findCachedMediaByID(ctxInfo.GetStanzaID())
+	}
+
+	if audMsg == nil && imgMsg == nil && cachedPath == "" {
+		if englishOnly {
+			return true, c.ReplyText("Reply to any voice note or audio (Bengali, Hindi, English, Benglish, or Hinglish) with `!toen` to get **English text only**.")
+		}
+		return true, c.ReplyText("Reply to an audio, voice note, or photo with `!transcribe` to analyze.\nTip: Use `!toen` to convert Bengali/Hindi/Benglish/Hinglish voice notes directly to English text.")
 	}
 
 	if os.Getenv("GROQ_API_KEY") == "" && !aiConfigured() {
@@ -321,16 +499,18 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 	var data []byte
 	var mimeType string
 	var err error
+	isAudio := audMsg != nil
 
 	if audMsg != nil {
 		_ = c.React("🎙️")
-		_ = c.ReplyText("🎙️ *Transcribing voice note / audio... Please wait a moment.*")
-		data, err = c.Client.Download(dlCtx, audMsg)
-		mimeType = audMsg.GetMimetype()
-		if mimeType == "" {
-			mimeType = "audio/ogg"
+		if englishOnly {
+			_ = c.ReplyText("🌐 *Converting voice note to English text...*")
+		} else {
+			_ = c.ReplyText("🎙️ *Transcribing voice note / audio... Please wait a moment.*")
 		}
-	} else {
+		data, err = c.Client.Download(dlCtx, audMsg)
+		mimeType = normalizeAudioMimeForGemini(audMsg.GetMimetype())
+	} else if imgMsg != nil {
 		_ = c.React("🔍")
 		_ = c.ReplyText("🔍 *Analyzing image... Please wait a moment.*")
 		data, err = c.Client.Download(dlCtx, imgMsg)
@@ -338,27 +518,49 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 		if mimeType == "" {
 			mimeType = "image/jpeg"
 		}
+	} else {
+		ext := strings.ToLower(filepath.Ext(cachedPath))
+		data, err = os.ReadFile(cachedPath)
+		switch ext {
+		case ".ogg", ".opus", ".m4a", ".mp3":
+			isAudio = true
+			mimeType = normalizeAudioMimeForGemini(audioMimeForExt(ext))
+			_ = c.React("🎙️")
+		default:
+			mimeType = "image/jpeg"
+			_ = c.React("🔍")
+		}
 	}
 
-	if err != nil {
+	if err != nil || len(data) == 0 {
 		_ = c.React("❌")
-		return true, c.ReplyText(fmt.Sprintf("Failed to download media: %v", err))
+		return true, c.ReplyText(fmt.Sprintf("Failed to read media: %v", err))
 	}
 
 	prompt := "Transcribe or analyze the content of this media accurately and directly."
-	parts := strings.Fields(c.RawText)
-	if len(parts) > 1 {
-		prompt = strings.Join(parts[1:], " ")
+	if englishOnly && isAudio {
+		prompt = englishVoicePrompt
+	} else {
+		parts := strings.Fields(c.RawText)
+		if len(parts) > 1 {
+			prompt = strings.Join(parts[1:], " ")
+		}
 	}
 
-	// 1. If audio and Groq is configured, try Groq Whisper first (ultra-fast < 1s)
-	if audMsg != nil && os.Getenv("GROQ_API_KEY") != "" {
+	// 1. For verbatim transcripts (or when Gemini isn't configured), try Groq Whisper first.
+	//    For Benglish/Hinglish -> English, prefer Gemini when available because it handles
+	//    code-switched Bengali/Hindi + English much more accurately in a single call.
+	if isAudio && os.Getenv("GROQ_API_KEY") != "" && (!englishOnly || !aiConfigured()) {
 		whisperCtx, whisperCancel := context.WithTimeout(context.Background(), 45*time.Second)
-		transcript, whisperErr := transcribeAudioGroq(whisperCtx, data, mimeType)
+		transcript, whisperErr := transcribeAudioGroq(whisperCtx, data, mimeType, englishOnly)
 		whisperCancel()
 		if whisperErr == nil && transcript != "" {
 			_ = c.React("✅")
-			return true, c.ReplyText(fmt.Sprintf("🎙️ *Audio Transcription (Whisper):*\n\n%s", transcript))
+			hdr := "🎙️ *Audio Transcription (Whisper):*"
+			if englishOnly {
+				hdr = "🌐 *Voice → English (Whisper):*"
+			}
+			return true, c.ReplyText(fmt.Sprintf("%s\n\n%s", hdr, transcript))
 		}
 		log.Printf("[Transcribe] Groq Whisper failed or skipped: %v, falling back to Gemini", whisperErr)
 	}
@@ -389,7 +591,7 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 	if err != nil {
 		log.Printf("[MediaAnalysis] Error: %v", err)
 		_ = c.React("❌")
-		if audMsg != nil && gemini.IsAudioUnsupported(err) {
+		if isAudio && gemini.IsAudioUnsupported(err) {
 			return true, c.ReplyText("🎙️ *Voice transcription is not available on this provider.*\n\n" +
 				"OpenRouter blocks audio on free accounts. Add a `GROQ_API_KEY` (free tier, Whisper) " +
 				"or a `GEMINI_API_KEY` to `.env` and restart — either one unlocks voice notes. " +
@@ -400,8 +602,12 @@ func handleTranscribe(c *CommandContext) (bool, error) {
 
 	_ = c.React("✅")
 	header := "🔍 *Media Analysis:*"
-	if audMsg != nil {
-		header = "🎙️ *Audio Transcription:*"
+	if isAudio {
+		if englishOnly {
+			header = "🌐 *Voice → English:*"
+		} else {
+			header = "🎙️ *Audio Transcription:*"
+		}
 	}
 	return true, c.ReplyText(fmt.Sprintf("%s\n\n%s", header, strings.TrimSpace(result)))
 }
@@ -687,6 +893,144 @@ func getVoiceListFormatted() string {
 	return strings.Join(voices, "\n")
 }
 
+// splitTextForTTS splits text into natural chunks <= maxRunes so Google
+// Translate TTS never rejects long messages with HTTP 400.
+func splitTextForTTS(text string, maxRunes int) []string {
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return nil
+	}
+	if maxRunes <= 0 {
+		maxRunes = 180
+	}
+	var chunks []string
+	words := strings.Split(text, " ")
+	cur := ""
+	for _, w := range words {
+		if len([]rune(w)) > maxRunes {
+			if cur != "" {
+				chunks = append(chunks, cur)
+				cur = ""
+			}
+			rs := []rune(w)
+			for i := 0; i < len(rs); i += maxRunes {
+				end := i + maxRunes
+				if end > len(rs) {
+					end = len(rs)
+				}
+				chunks = append(chunks, string(rs[i:end]))
+			}
+			continue
+		}
+		cand := w
+		if cur != "" {
+			cand = cur + " " + w
+		}
+		if len([]rune(cand)) <= maxRunes {
+			cur = cand
+		} else {
+			if cur != "" {
+				chunks = append(chunks, cur)
+			}
+			cur = w
+		}
+	}
+	if cur != "" {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
+func fetchGoogleTTS(ctx context.Context, lang, text string) ([]byte, error) {
+	chunks := splitTextForTTS(text, 180)
+	if len(chunks) == 0 {
+		return nil, fmt.Errorf("empty text")
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	var combined bytes.Buffer
+	for _, chunk := range chunks {
+		gURL := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&client=tw-ob&q=%s",
+			url.QueryEscape(lang), url.QueryEscape(chunk))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		data, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("google TTS HTTP %d", resp.StatusCode)
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		combined.Write(data)
+	}
+	return combined.Bytes(), nil
+}
+
+func ttsFallbackLang(voiceKey string) string {
+	switch voiceKey {
+	case "zero2_jp", "kurumi_jp", "naruto_jp", "ja", "jp", "japanese":
+		return "ja"
+	case "modi", "hi", "hindi", "amitabh_bachchan", "shahrukh_khan", "sharukh_khan", "salman_khan":
+		return "hi"
+	case "fr", "french":
+		return "fr"
+	case "es", "spanish":
+		return "es"
+	case "de", "german":
+		return "de"
+	case "ru", "russian":
+		return "ru"
+	case "it", "italian":
+		return "it"
+	default:
+		if len(voiceKey) == 2 {
+			return voiceKey
+		}
+		return "en"
+	}
+}
+
+var (
+	ttsFallbackNoticeMu sync.Mutex
+	ttsFallbackNoticeAt = make(map[string]time.Time)
+)
+
+func shouldNotifyTTSFallback(chatKey string) bool {
+	ttsFallbackNoticeMu.Lock()
+	defer ttsFallbackNoticeMu.Unlock()
+	if last, ok := ttsFallbackNoticeAt[chatKey]; ok && time.Since(last) < 10*time.Minute {
+		return false
+	}
+	ttsFallbackNoticeAt[chatKey] = time.Now()
+	return true
+}
+
+func probeAudioDurationSeconds(ctx context.Context, path string) uint32 {
+	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		path,
+	).Output()
+	if err != nil {
+		return 0
+	}
+	d, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	if d < 1 {
+		return 1
+	}
+	return uint32(math.Round(d))
+}
+
 func handleTTS(c *CommandContext) (bool, error) {
 	parts := strings.Fields(c.RawText)
 	if len(parts) < 3 {
@@ -707,6 +1051,8 @@ func handleTTS(c *CommandContext) (bool, error) {
 
 	var audioBytes []byte
 	isOpus := false
+	usedFallback := false
+	fallbackLang := ttsFallbackLang(voiceKey)
 
 	// 1. Try Fish Audio using the free s2.1-pro-free model header
 	apiKey := os.Getenv("FISH_AUDIO_API_KEY")
@@ -736,49 +1082,24 @@ func handleTTS(c *CommandContext) (bool, error) {
 	}
 
 	// 2. High-reliability Fallback: Google Translate TTS (supports en, ja, hi, fr, es, etc.)
+	// Chunks long text into <=180-char pieces because translate_tts returns HTTP 400 past ~200 chars.
+	var ttsErr error
 	if len(audioBytes) == 0 {
-		lang := "en"
-		switch voiceKey {
-		case "zero2_jp", "kurumi_jp", "naruto_jp", "ja", "jp", "japanese":
-			lang = "ja"
-		case "modi", "hi", "hindi":
-			lang = "hi"
-		case "fr", "french":
-			lang = "fr"
-		case "es", "spanish":
-			lang = "es"
-		case "de", "german":
-			lang = "de"
-		case "ru", "russian":
-			lang = "ru"
-		case "it", "italian":
-			lang = "it"
-		default:
-			if len(voiceKey) == 2 {
-				lang = voiceKey
-			}
-		}
-
-		gURL := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&client=tw-ob&q=%s",
-			lang, url.QueryEscape(textToSpeak))
-		req, err := http.NewRequestWithContext(c.Ctx, http.MethodGet, gURL, nil)
-		if err == nil {
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-			client := &http.Client{Timeout: 15 * time.Second}
-			resp, err := client.Do(req)
-			if err == nil && resp.StatusCode == http.StatusOK {
-				data, readErr := io.ReadAll(resp.Body)
-				resp.Body.Close()
-				if readErr == nil && len(data) > 200 {
-					audioBytes = data
-				}
-			} else if resp != nil {
-				resp.Body.Close()
-			}
+		var data []byte
+		data, ttsErr = fetchGoogleTTS(c.Ctx, fallbackLang, textToSpeak)
+		if ttsErr == nil && len(data) > 200 {
+			audioBytes = data
+			usedFallback = true
 		}
 	}
 
 	if len(audioBytes) == 0 {
+		if apiKey == "" {
+			if ttsErr != nil {
+				return true, c.ReplyText(fmt.Sprintf("❌ TTS fallback failed: %v\n*(Add `FISH_AUDIO_API_KEY` to `.env` for character voices.)*", ttsErr))
+			}
+			return true, c.ReplyText("❌ Failed to generate audio via free TTS fallback. Add `FISH_AUDIO_API_KEY` to `.env` for character voices.")
+		}
 		return true, c.ReplyText("❌ Failed to generate audio. Please check your `FISH_AUDIO_API_KEY` in .env.")
 	}
 
@@ -786,6 +1107,7 @@ func handleTTS(c *CommandContext) (bool, error) {
 	tmpDir := os.TempDir()
 	inPath := filepath.Join(tmpDir, fmt.Sprintf("tts_in_%d.mp3", time.Now().UnixNano()))
 	outPath := filepath.Join(tmpDir, fmt.Sprintf("tts_out_%d.ogg", time.Now().UnixNano()))
+	var durSec uint32
 
 	if err := os.WriteFile(inPath, audioBytes, 0644); err == nil {
 		defer os.Remove(inPath)
@@ -794,8 +1116,11 @@ func handleTTS(c *CommandContext) (bool, error) {
 			if oggData, err := os.ReadFile(outPath); err == nil && len(oggData) > 200 {
 				audioBytes = oggData
 				isOpus = true
+				durSec = probeAudioDurationSeconds(c.Ctx, outPath)
 			}
 			os.Remove(outPath)
+		} else {
+			durSec = probeAudioDurationSeconds(c.Ctx, inPath)
 		}
 	}
 
@@ -812,22 +1137,32 @@ func handleTTS(c *CommandContext) (bool, error) {
 		ptt = true
 	}
 
-	msg := &waProto.Message{
-		AudioMessage: &waProto.AudioMessage{
-			URL:           proto.String(uploaded.URL),
-			DirectPath:    proto.String(uploaded.DirectPath),
-			MediaKey:      uploaded.MediaKey,
-			Mimetype:      proto.String(mimetype),
-			FileEncSHA256: uploaded.FileEncSHA256,
-			FileSHA256:    uploaded.FileSHA256,
-			FileLength:    proto.Uint64(uint64(len(audioBytes))),
-			PTT:           proto.Bool(ptt),
-		},
+	audMsg := &waProto.AudioMessage{
+		URL:           proto.String(uploaded.URL),
+		DirectPath:    proto.String(uploaded.DirectPath),
+		MediaKey:      uploaded.MediaKey,
+		Mimetype:      proto.String(mimetype),
+		FileEncSHA256: uploaded.FileEncSHA256,
+		FileSHA256:    uploaded.FileSHA256,
+		FileLength:    proto.Uint64(uint64(len(audioBytes))),
+		PTT:           proto.Bool(ptt),
 	}
+	if durSec > 0 {
+		audMsg.Seconds = proto.Uint32(durSec)
+	}
+
+	msg := &waProto.Message{AudioMessage: audMsg}
 
 	_, err = c.Client.SendMessage(c.Ctx, c.ChatJID, msg)
 	if err == nil {
 		_ = c.React("✅")
+		if usedFallback && isFishVoice && shouldNotifyTTSFallback(c.ChatJID.String()) {
+			reason := "FISH_AUDIO_API_KEY is not set in .env"
+			if apiKey != "" {
+				reason = "Fish Audio returned an error"
+			}
+			_ = c.ReplyText(fmt.Sprintf("ℹ️ Character voice *%s* used the free generic voice (`%s`) because %s.", voiceKey, fallbackLang, reason))
+		}
 	}
 	return true, err
 }
@@ -886,12 +1221,14 @@ type SongSearchResult struct {
 }
 
 type PendingMediaSearch struct {
+	Token     string
 	ChatJID   string
 	SenderJID string
 	Query     string
 	Results   []SongSearchResult
 	MsgID     string
 	IsVideo   bool
+	Mode      string // "", "video", or "choice" (shows Watch 720p / 480p / Audio / Save)
 	ExpiresAt time.Time
 }
 
@@ -899,7 +1236,167 @@ var (
 	mediaSearchMu      sync.RWMutex
 	pendingMediaSearch = make(map[string]*PendingMediaSearch)
 	msgIdToMediaSearch = make(map[string]*PendingMediaSearch)
+	tokenToMediaSearch = make(map[string]*PendingMediaSearch)
+	mediaReplyWordRE   = regexp.MustCompile(`(?i)^(?:play|song|video|select|pick|yt|watch|music|ytm)\s+([1-9]|10)$`)
 )
+
+// parseMediaSearchChoice parses bare digits ("1"-"10") or prefix-less phrases
+// ("Play 1", "play 3", "video 2", "song 1", "select 1", "pick 1").
+func parseMediaSearchChoice(text string) (int, bool) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return 0, false
+	}
+	if n, err := strconv.Atoi(t); err == nil && n >= 1 && n <= 10 {
+		return n, true
+	}
+	if m := mediaReplyWordRE.FindStringSubmatch(t); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 1 && n <= 10 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// IsMediaSearchReply reports whether text looks like a reply selecting a search result.
+func IsMediaSearchReply(text string) bool {
+	_, ok := parseMediaSearchChoice(text)
+	return ok
+}
+
+// HasPendingMediaSearch reports whether chat/sender has an unexpired !play or !video search.
+func HasPendingMediaSearch(chatJID, senderJID string) bool {
+	mediaSearchMu.Lock()
+	defer mediaSearchMu.Unlock()
+	now := time.Now()
+	if senderJID != "" {
+		key := chatJID + ":" + senderJID
+		if s, ok := pendingMediaSearch[key]; ok {
+			if now.Before(s.ExpiresAt) {
+				return true
+			}
+			delete(pendingMediaSearch, key)
+		}
+	}
+	if s, ok := pendingMediaSearch[chatJID]; ok {
+		if now.Before(s.ExpiresAt) {
+			return true
+		}
+		delete(pendingMediaSearch, chatJID)
+	}
+	return false
+}
+
+// HandleMediaSearchSelection handles native interactive taps (`prismx:media:<token>:<idx>`).
+func HandleMediaSearchSelection(c *CommandContext, action string) (bool, error) {
+	rest := strings.TrimPrefix(action, "media:")
+	parts := strings.Split(rest, ":")
+	if len(parts) != 2 {
+		return true, c.ReplyText("That search selection expired. Run `!play <song>` again.")
+	}
+	token := parts[0]
+	idx, err := strconv.Atoi(parts[1])
+	if err != nil || idx < 1 || idx > 10 {
+		return true, c.ReplyText("Invalid media selection.")
+	}
+
+	mediaSearchMu.Lock()
+	s, ok := tokenToMediaSearch[token]
+	if ok && time.Now().After(s.ExpiresAt) {
+		delete(tokenToMediaSearch, token)
+		ok = false
+	}
+	mediaSearchMu.Unlock()
+	if !ok || s == nil {
+		return true, c.ReplyText("⏳ That search list expired. Run `!play <song>` or `!video <name>` again.")
+	}
+	if idx > len(s.Results) {
+		return true, c.ReplyText(fmt.Sprintf("Invalid choice. Please select 1-%d.", len(s.Results)))
+	}
+	chosen := s.Results[idx-1]
+	if s.Mode == "choice" {
+		return true, sendMediaActionCard(c, s.Token, idx, chosen)
+	}
+	clearPendingSearch(c, s)
+	if s.IsVideo {
+		return downloadAndSendVideo(c, chosen.URL, chosen.Title)
+	}
+	return downloadAndSendAudio(c, chosen.URL, chosen.Title)
+}
+
+func buildMediaActionUI(token string, idx int) ([]ListSection, []QuickButton) {
+	id720 := fmt.Sprintf("%sytact:%s:%d:720", interactiveIDPrefix, token, idx)
+	id480 := fmt.Sprintf("%sytact:%s:%d:480", interactiveIDPrefix, token, idx)
+	idAud := fmt.Sprintf("%sytact:%s:%d:audio", interactiveIDPrefix, token, idx)
+	idSave := fmt.Sprintf("%sytact:%s:%d:save", interactiveIDPrefix, token, idx)
+	btns := []QuickButton{
+		{ID: id720, Title: "Watch Video (720p)"},
+		{ID: id480, Title: "Video (480p Fast)"},
+		{ID: idAud, Title: "Play Audio (MP3)"},
+		{ID: idSave, Title: "Save to Downloads"},
+	}
+	secs := []ListSection{{
+		Title: "Best Options",
+		Rows: []ListRow{
+			{ID: id720, Title: "Watch Video (720p)", Description: "Play HD MP4 directly in WhatsApp"},
+			{ID: id480, Title: "Video (480p Fast)", Description: "Smaller MP4 for faster loading"},
+			{ID: idAud, Title: "Play Audio (MP3)", Description: "Extract & play audio right here"},
+			{ID: idSave, Title: "Save to Downloads", Description: "Save full quality to /sdcard/Download"},
+		},
+	}}
+	return secs, btns
+}
+
+func sendMediaActionCard(c *CommandContext, token string, idx int, item SongSearchResult) error {
+	secs, btns := buildMediaActionUI(token, idx)
+	header := clipText(item.Title, 60)
+	body := fmt.Sprintf("⏱ `%s` • 👤 %s\n\nPick how you want to play or save it:", item.Duration, item.Channel)
+	fallback := fmt.Sprintf("*%s*\n%s\n\nUse `/dl %s 720`, `/dl %s audio`, or `/dl %s best save`", item.Title, body, item.URL, item.URL, item.URL)
+	return c.ReplyMixedMenu(header, body, "YouTube · Music · Spotify", "Options", secs, btns, fallback)
+}
+
+// HandleMediaActionSelection handles `prismx:ytact:<token>:<idx>:<720|480|audio|save>`.
+func HandleMediaActionSelection(c *CommandContext, action string) (bool, error) {
+	rest := strings.TrimPrefix(action, "ytact:")
+	parts := strings.Split(rest, ":")
+	if len(parts) != 3 {
+		return true, c.ReplyText("⚠️ Invalid media option. Search again with `!yt <query>`.")
+	}
+	token := parts[0]
+	idx, err := strconv.Atoi(parts[1])
+	mode := strings.ToLower(parts[2])
+	if err != nil || idx < 1 || idx > 10 {
+		return true, c.ReplyText("Invalid media selection.")
+	}
+	mediaSearchMu.Lock()
+	s, ok := tokenToMediaSearch[token]
+	if ok && time.Now().After(s.ExpiresAt) {
+		delete(tokenToMediaSearch, token)
+		ok = false
+	}
+	mediaSearchMu.Unlock()
+	if !ok || s == nil || idx > len(s.Results) {
+		return true, c.ReplyText("⏳ That search list expired. Run `!yt <query>` again.")
+	}
+	chosen := s.Results[idx-1]
+	// Keep the token alive until its 10m TTL so users can tap another option
+	// (e.g. MP3 or Save to Downloads) from the same card without re-searching.
+
+	switch mode {
+	case "audio":
+		return downloadAndSendAudio(c, chosen.URL, chosen.Title)
+	case "720":
+		return downloadAndSendVideo(c, chosen.URL, chosen.Title)
+	case "480":
+		startUDLJob(c, chosen.URL, "480", chosen.Title, nil, "wa")
+		return true, nil
+	case "save":
+		startUDLJob(c, chosen.URL, "best", chosen.Title, nil, "save")
+		return true, nil
+	default:
+		return downloadAndSendVideo(c, chosen.URL, chosen.Title)
+	}
+}
 
 func getPendingSearch(c *CommandContext) *PendingMediaSearch {
 	mediaSearchMu.Lock()
@@ -946,6 +1443,9 @@ func clearPendingSearch(c *CommandContext, s *PendingMediaSearch) {
 	if s != nil {
 		if s.MsgID != "" {
 			delete(msgIdToMediaSearch, s.MsgID)
+		}
+		if s.Token != "" {
+			delete(tokenToMediaSearch, s.Token)
 		}
 		delete(pendingMediaSearch, s.ChatJID+":"+s.SenderJID)
 		delete(pendingMediaSearch, s.ChatJID)
@@ -1008,10 +1508,176 @@ func searchYouTube(ctx context.Context, query string, limit int) ([]SongSearchRe
 	return results, nil
 }
 
+func sendMediaSearchCard(c *CommandContext, query string, results []SongSearchResult, isVideo bool) error {
+	mode := ""
+	if isVideo {
+		mode = "video"
+	}
+	return sendMediaSearchCardWithMode(c, query, results, isVideo, mode)
+}
+
+func sendMediaSearchCardWithMode(c *CommandContext, query string, results []SongSearchResult, isVideo bool, mode string) error {
+	token := fmt.Sprintf("%x", time.Now().UnixNano()&0xffffffff)
+
+	headerTitle := "Song Search Results"
+	pickerTitle := "Pick Song"
+	sectionTitle := "Matches"
+	emojiHeader := "🎵"
+	cmdHint := "!play 1"
+	actionVerb := "play"
+	if mode == "choice" {
+		headerTitle = "YouTube Results"
+		pickerTitle = "Pick Result"
+		emojiHeader = "🔎"
+		cmdHint = "yt 1"
+		actionVerb = "choose quality"
+	} else if isVideo {
+		headerTitle = "Video Search Results"
+		pickerTitle = "Pick Video"
+		emojiHeader = "🎬"
+		cmdHint = "!video 1"
+		actionVerb = "download"
+	}
+
+	numberEmojis := []string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("%s *%s for:* _\"%s\"_\n\n", emojiHeader, headerTitle, query))
+	rows := make([]ListRow, 0, len(results))
+	quick := make([]QuickButton, 0, 3)
+
+	for i, item := range results {
+		emoji := fmt.Sprintf("%d️⃣", i+1)
+		if i < len(numberEmojis) {
+			emoji = numberEmojis[i]
+		}
+		sb.WriteString(fmt.Sprintf("%s *%s*\n   ⏱️ `%s` • 👤 %s\n\n", emoji, item.Title, item.Duration, item.Channel))
+		id := fmt.Sprintf("%smedia:%s:%d", interactiveIDPrefix, token, i+1)
+		rows = append(rows, ListRow{
+			Title:       clipText(fmt.Sprintf("%d. %s", i+1, item.Title), 24),
+			Description: clipText(fmt.Sprintf("%s • %s", item.Duration, item.Channel), 68),
+			ID:          id,
+		})
+		if i < 3 {
+			label := fmt.Sprintf("%d. %s", i+1, item.Title)
+			quick = append(quick, QuickButton{
+				ID:    id,
+				Title: clipText(label, 20),
+			})
+		}
+	}
+	fallback := sb.String() + fmt.Sprintf("👉 *Tap a button below*, reply *1-%d*, *Play 1*, or `%s` to %s!", len(results), cmdHint, actionVerb)
+	body := sb.String() + fmt.Sprintf("Tap *%s*, pick a quick button, or reply *1-%d* / *%s*.", pickerTitle, len(results), cmdHint)
+
+	pending := &PendingMediaSearch{
+		Token:     token,
+		ChatJID:   c.ChatJID.String(),
+		SenderJID: c.SenderJID.String(),
+		Query:     query,
+		Results:   results,
+		IsVideo:   isVideo,
+		Mode:      mode,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	}
+	mediaSearchMu.Lock()
+	pendingMediaSearch[c.ChatJID.String()+":"+c.SenderJID.String()] = pending
+	pendingMediaSearch[c.ChatJID.String()] = pending
+	tokenToMediaSearch[token] = pending
+	mediaSearchMu.Unlock()
+
+	return c.ReplyMixedMenu(
+		headerTitle,
+		body,
+		"Expires in 10 min",
+		pickerTitle,
+		[]ListSection{{Title: sectionTitle, Rows: rows}},
+		quick,
+		fallback,
+	)
+}
+
+func resolveSpotifyTarget(ctx context.Context, rawURL string) (target, title string, err error) {
+	info, err := udl.ResolveSpotify(ctx, rawURL)
+	if err != nil {
+		return "", "", err
+	}
+	t := info.Title
+	if info.Uploader != "" {
+		t = info.Title + " - " + info.Uploader
+	}
+	return info.DirectURL, t, nil
+}
+
+func handleYouTubeHub(c *CommandContext) (bool, error) {
+	parts := strings.Fields(c.RawText)
+	if len(parts) < 2 {
+		return true, c.ReplyText("🔎 *YouTube Video · Music · Spotify*\n\n" +
+			"• `!yt <query>` — search top 5 videos, then pick *Watch 720p*, *480p Fast*, *Play Audio*, or *Save*\n" +
+			"• `!music <song>` / `!ytm <song>` — search clean official audio tracks\n" +
+			"• `!yt <spotify / youtube link>` — play or download directly")
+	}
+	query := strings.Join(parts[1:], " ")
+	if num, ok := parseMediaSearchChoice(query); ok && len(parts) == 2 {
+		if s := getPendingSearch(c); s != nil && num <= len(s.Results) {
+			return true, sendMediaActionCard(c, s.Token, num, s.Results[num-1])
+		}
+	}
+	if udl.IsSpotify(query) {
+		_ = c.React("🎧")
+		target, title, err := resolveSpotifyTarget(c.Ctx, query)
+		if err != nil {
+			return true, c.ReplyText("❌ Could not read Spotify link: " + err.Error())
+		}
+		return downloadAndSendAudio(c, target, title)
+	}
+	if strings.HasPrefix(strings.ToLower(query), "http://") || strings.HasPrefix(strings.ToLower(query), "https://") {
+		token := savePendingUDL(query, "YouTube Link", nil)
+		secs, btns := buildUDLQualityUI(token, nil)
+		body := "Pick a quality to play on WhatsApp or save to Downloads:"
+		return true, c.ReplyMixedMenu("YouTube / Media Link", body, "Local engine · No sleep", "Qualities", secs, btns, body)
+	}
+	_ = c.React("🔍")
+	results, err := searchYouTube(c.Ctx, query, 5)
+	if err != nil || len(results) == 0 {
+		_ = c.React("❌")
+		return true, c.ReplyText(fmt.Sprintf("❌ No YouTube results found for: \"%s\"", query))
+	}
+	return true, sendMediaSearchCardWithMode(c, query, results, true, "choice")
+}
+
+func handleMusicHub(c *CommandContext) (bool, error) {
+	parts := strings.Fields(c.RawText)
+	if len(parts) < 2 {
+		return true, c.ReplyText("🎵 *YouTube Music & Spotify*\n\n" +
+			"• `!music <song>` / `!ytm <song>` — search official studio audio\n" +
+			"• `!spotify <spotify link>` — resolve & play Spotify song on WhatsApp")
+	}
+	query := strings.Join(parts[1:], " ")
+	if udl.IsSpotify(query) {
+		_ = c.React("🎧")
+		target, title, err := resolveSpotifyTarget(c.Ctx, query)
+		if err != nil {
+			return true, c.ReplyText("❌ Could not read Spotify link: " + err.Error())
+		}
+		return downloadAndSendAudio(c, target, title)
+	}
+	if strings.HasPrefix(strings.ToLower(query), "http://") || strings.HasPrefix(strings.ToLower(query), "https://") {
+		return downloadAndSendAudio(c, query, query)
+	}
+	_ = c.React("🔍")
+	results, err := searchYouTube(c.Ctx, query+" official audio", 5)
+	if err != nil || len(results) == 0 {
+		results, err = searchYouTube(c.Ctx, query, 5)
+	}
+	if err != nil || len(results) == 0 {
+		_ = c.React("❌")
+		return true, c.ReplyText(fmt.Sprintf("❌ No music results found for: \"%s\"", query))
+	}
+	return true, sendMediaSearchCardWithMode(c, query, results, false, "choice")
+}
+
 func handleNumberSelect(c *CommandContext) (bool, error) {
-	text := strings.TrimSpace(c.RawText)
-	num, err := strconv.Atoi(text)
-	if err != nil || num < 1 || num > 10 {
+	num, ok := parseMediaSearchChoice(c.RawText)
+	if !ok {
 		return false, nil
 	}
 
@@ -1025,6 +1691,9 @@ func handleNumberSelect(c *CommandContext) (bool, error) {
 	}
 
 	chosen := search.Results[num-1]
+	if search.Mode == "choice" {
+		return true, sendMediaActionCard(c, search.Token, num, chosen)
+	}
 	clearPendingSearch(c, search)
 
 	if search.IsVideo {
@@ -1091,6 +1760,16 @@ func handlePlayMusic(c *CommandContext) (bool, error) {
 
 	query := strings.Join(parts[1:], " ")
 
+	// Spotify links are DRM-protected; resolve track metadata first and play audio via yt-dlp.
+	if udl.IsSpotify(query) {
+		_ = c.React("🎧")
+		target, title, err := resolveSpotifyTarget(c.Ctx, query)
+		if err != nil {
+			return true, c.ReplyText("❌ Could not read Spotify link: " + err.Error())
+		}
+		return downloadAndSendAudio(c, target, title)
+	}
+
 	// If direct URL: download immediately without search menu
 	if strings.HasPrefix(strings.ToLower(query), "http://") || strings.HasPrefix(strings.ToLower(query), "https://") {
 		return downloadAndSendAudio(c, query, query)
@@ -1104,45 +1783,7 @@ func handlePlayMusic(c *CommandContext) (bool, error) {
 		return true, c.ReplyText(fmt.Sprintf("❌ No search results found for: \"%s\"", query))
 	}
 
-	numberEmojis := []string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"}
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("🎵 *Song Search Results for:* _\"%s\"_\n\n", query))
-
-	for i, item := range results {
-		emoji := fmt.Sprintf("%d️⃣", i+1)
-		if i < len(numberEmojis) {
-			emoji = numberEmojis[i]
-		}
-		sb.WriteString(fmt.Sprintf("%s *%s*\n   ⏱️ `%s` • 👤 %s\n\n", emoji, item.Title, item.Duration, item.Channel))
-	}
-	sb.WriteString("👉 *Reply with a number (1-5)* or type `!play 1` to play!")
-
-	sent, err := c.Client.SendMessage(c.Ctx, c.ChatJID, &waProto.Message{
-		ExtendedTextMessage: &waProto.ExtendedTextMessage{
-			Text: proto.String(sb.String()),
-		},
-	})
-	if err != nil {
-		return true, err
-	}
-
-	// Store pending search
-	mediaSearchMu.Lock()
-	pending := &PendingMediaSearch{
-		ChatJID:   c.ChatJID.String(),
-		SenderJID: c.SenderJID.String(),
-		Query:     query,
-		Results:   results,
-		MsgID:     sent.ID,
-		IsVideo:   false,
-		ExpiresAt: time.Now().Add(5 * time.Minute),
-	}
-	pendingMediaSearch[c.ChatJID.String()+":"+c.SenderJID.String()] = pending
-	pendingMediaSearch[c.ChatJID.String()] = pending
-	msgIdToMediaSearch[sent.ID] = pending
-	mediaSearchMu.Unlock()
-
-	return true, nil
+	return true, sendMediaSearchCard(c, query, results, false)
 }
 
 func downloadAndSendAudio(c *CommandContext, target, displayTitle string) (bool, error) {
@@ -1178,7 +1819,7 @@ func downloadAndSendAudio(c *CommandContext, target, displayTitle string) (bool,
 	now := time.Now().UnixNano()
 	tmpPattern := filepath.Join(os.TempDir(), fmt.Sprintf("song-%d.%%(ext)s", now))
 
-	if !strings.HasPrefix(target, "http") {
+	if !strings.HasPrefix(target, "http") && !strings.HasPrefix(target, "ytsearch") {
 		target = "ytsearch1:" + target
 	}
 
@@ -1224,6 +1865,7 @@ func downloadAndSendAudio(c *CommandContext, target, displayTitle string) (bool,
 	scanner := bufio.NewScanner(stdout)
 	scanner.Split(scanCRLFOrCR)
 
+	var errTail []string
 	for scanner.Scan() {
 		line := scanner.Text()
 		if pMatch := rePercent.FindStringSubmatch(line); len(pMatch) > 1 {
@@ -1241,12 +1883,18 @@ func downloadAndSendAudio(c *CommandContext, target, displayTitle string) (bool,
 			msgText := fmt.Sprintf("🎶 *%s*\n⬇️ *Downloading Audio...*\n\n`[%s]` *%.1f%%*\n🚀 *Speed:* %s | ⏱️ *ETA:* %s",
 				displayTitle, bar, pct, speed, eta)
 			updateStatus(msgText, false)
+		} else if trimmed := strings.TrimSpace(line); trimmed != "" {
+			errTail = append(errTail, trimmed)
+			if len(errTail) > 6 {
+				errTail = errTail[len(errTail)-6:]
+			}
 		}
 	}
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 
 	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), fmt.Sprintf("song-%d.*", now)))
 	if len(matches) == 0 {
+		log.Printf("[YT-DLP] audio failed target=%q err=%v tail=%q", target, waitErr, strings.Join(errTail, " | "))
 		updateStatus("❌ Download failed or file was not generated.", true)
 		return true, c.ReplyText("Audio download failed.")
 	}
@@ -1365,44 +2013,7 @@ func handlePlayVideo(c *CommandContext) (bool, error) {
 		return true, c.ReplyText(fmt.Sprintf("❌ No search results found for: \"%s\"", query))
 	}
 
-	numberEmojis := []string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"}
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("🎬 *Video Search Results for:* _\"%s\"_\n\n", query))
-
-	for i, item := range results {
-		emoji := fmt.Sprintf("%d️⃣", i+1)
-		if i < len(numberEmojis) {
-			emoji = numberEmojis[i]
-		}
-		sb.WriteString(fmt.Sprintf("%s *%s*\n   ⏱️ `%s` • 👤 %s\n\n", emoji, item.Title, item.Duration, item.Channel))
-	}
-	sb.WriteString("👉 *Reply with a number (1-5)* or type `!video 1` to download video!")
-
-	sent, err := c.Client.SendMessage(c.Ctx, c.ChatJID, &waProto.Message{
-		ExtendedTextMessage: &waProto.ExtendedTextMessage{
-			Text: proto.String(sb.String()),
-		},
-	})
-	if err != nil {
-		return true, err
-	}
-
-	mediaSearchMu.Lock()
-	pending := &PendingMediaSearch{
-		ChatJID:   c.ChatJID.String(),
-		SenderJID: c.SenderJID.String(),
-		Query:     query,
-		Results:   results,
-		MsgID:     sent.ID,
-		IsVideo:   true,
-		ExpiresAt: time.Now().Add(5 * time.Minute),
-	}
-	pendingMediaSearch[c.ChatJID.String()+":"+c.SenderJID.String()] = pending
-	pendingMediaSearch[c.ChatJID.String()] = pending
-	msgIdToMediaSearch[sent.ID] = pending
-	mediaSearchMu.Unlock()
-
-	return true, nil
+	return true, sendMediaSearchCard(c, query, results, true)
 }
 
 func downloadAndSendVideo(c *CommandContext, target, displayTitle string) (bool, error) {
@@ -1442,7 +2053,7 @@ func downloadAndSendVideo(c *CommandContext, target, displayTitle string) (bool,
 	now := time.Now().UnixNano()
 	tmpPattern := filepath.Join(os.TempDir(), fmt.Sprintf("vid-%d.%%(ext)s", now))
 
-	if !strings.HasPrefix(target, "http") {
+	if !strings.HasPrefix(target, "http") && !strings.HasPrefix(target, "ytsearch") {
 		target = "ytsearch1:" + target
 	}
 
@@ -1490,6 +2101,7 @@ func downloadAndSendVideo(c *CommandContext, target, displayTitle string) (bool,
 	scanner := bufio.NewScanner(stdout)
 	scanner.Split(scanCRLFOrCR)
 
+	var errTail []string
 	for scanner.Scan() {
 		line := scanner.Text()
 		if pMatch := rePercent.FindStringSubmatch(line); len(pMatch) > 1 {
@@ -1507,12 +2119,18 @@ func downloadAndSendVideo(c *CommandContext, target, displayTitle string) (bool,
 			msgText := fmt.Sprintf("🎬 *%s*\n⬇️ *Downloading Video...*\n\n`[%s]` *%.1f%%*\n🚀 *Speed:* %s | ⏱️ *ETA:* %s",
 				displayTitle, bar, pct, speed, eta)
 			updateStatus(msgText, false)
+		} else if trimmed := strings.TrimSpace(line); trimmed != "" {
+			errTail = append(errTail, trimmed)
+			if len(errTail) > 6 {
+				errTail = errTail[len(errTail)-6:]
+			}
 		}
 	}
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 
 	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), fmt.Sprintf("vid-%d.*", now)))
 	if len(matches) == 0 {
+		log.Printf("[YT-DLP] video failed target=%q err=%v tail=%q", target, waitErr, strings.Join(errTail, " | "))
 		updateStatus("❌ Video download failed or format was unavailable.", true)
 		return true, c.ReplyText("Video download failed.")
 	}

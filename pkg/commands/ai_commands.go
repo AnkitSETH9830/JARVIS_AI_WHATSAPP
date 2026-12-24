@@ -861,9 +861,12 @@ func handleTranslate(c *CommandContext) (bool, error) {
 	}
 	result, err := gemini.GlobalClient.Translate(ctx, textToTranslate, targetLang)
 	if err != nil {
-		log.Printf("[Translate] Error: %v", err)
+		log.Printf("[Translate] AI error: %v — falling back to freeTranslate", err)
+		if fb, fbErr := freeTranslate(ctx, textToTranslate, targetLang); fbErr == nil {
+			return true, c.ReplyText(fmt.Sprintf("*Translation (%s):*\n\n%s\n\n_via free fallback_", targetLang, strings.TrimSpace(fb)))
+		}
 		_ = c.React("❌")
-		return true, nil
+		return true, c.ReplyText("❌ Translation failed (AI & free fallback unavailable).")
 	}
 
 	return true, c.ReplyText(fmt.Sprintf("*Translation (%s):*\n\n%s", targetLang, strings.TrimSpace(result)))
@@ -916,9 +919,12 @@ func handleDefine(c *CommandContext) (bool, error) {
 
 	res, err := gemini.GlobalClient.Define(ctx, word)
 	if err != nil {
-		log.Printf("[Define] Error: %v", err)
+		log.Printf("[Define] AI error: %v — falling back to freeDefine", err)
+		if fb, fbErr := freeDefine(ctx, word); fbErr == nil {
+			return true, c.ReplyText(fb)
+		}
 		_ = c.React("❌")
-		return true, nil
+		return true, c.ReplyText("❌ Definition lookup failed for *" + word + "*.")
 	}
 
 	return true, c.ReplyText(strings.TrimSpace(res))
@@ -945,9 +951,12 @@ func handleWeather(c *CommandContext) (bool, error) {
 	}
 	res, err := gemini.GlobalClient.Weather(ctx, city)
 	if err != nil {
-		log.Printf("[Weather] Error: %v", err)
+		log.Printf("[Weather] AI error: %v — falling back to freeWeather", err)
+		if fb, fbErr := freeWeather(ctx, city); fbErr == nil {
+			return true, c.ReplyText(fb)
+		}
 		_ = c.React("❌")
-		return true, nil
+		return true, c.ReplyText("❌ Could not fetch weather for *" + city + "*.")
 	}
 
 	return true, c.ReplyText(strings.TrimSpace(res))
@@ -962,9 +971,8 @@ func handleFact(c *CommandContext) (bool, error) {
 
 	res, err := gemini.GlobalClient.FactOrQuote(ctx, true)
 	if err != nil {
-		log.Printf("[Fact] Error: %v", err)
-		_ = c.React("❌")
-		return true, nil
+		log.Printf("[Fact] AI error: %v — using local fact", err)
+		return true, c.ReplyText("🧠 " + localFactOrQuote(true))
 	}
 	return true, c.ReplyText(strings.TrimSpace(res))
 }
@@ -978,9 +986,8 @@ func handleQuote(c *CommandContext) (bool, error) {
 
 	res, err := gemini.GlobalClient.FactOrQuote(ctx, false)
 	if err != nil {
-		log.Printf("[Quote] Error: %v", err)
-		_ = c.React("❌")
-		return true, nil
+		log.Printf("[Quote] AI error: %v — using local quote", err)
+		return true, c.ReplyText("💬 " + localFactOrQuote(false))
 	}
 	return true, c.ReplyText(strings.TrimSpace(res))
 }

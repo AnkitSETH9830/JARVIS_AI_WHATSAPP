@@ -23,8 +23,9 @@ func RegisterOpsCommands(r *CommandRegistry) {
 
 // handlePanicPurge wipes the audit vault and every cached media file. Owner only.
 func handlePanicPurge(c *CommandContext) (bool, error) {
-	if !c.IsSenderOwner() {
-		return true, c.ReplyText("⛔ Owner only.")
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
 	}
 
 	removed := 0
@@ -41,18 +42,27 @@ func handlePanicPurge(c *CommandContext) (bool, error) {
 		}
 	}
 
-	return true, c.ReplyText(fmt.Sprintf("🧨 *Panic purge complete.*\nAudit vault cleared.\nMedia files removed: *%d*", removed))
+	return true, priv.ReplyText(fmt.Sprintf("🧨 *Panic purge complete.*\nAudit vault cleared.\nMedia files removed: *%d*", removed))
 }
 
-// handleDigest summarizes the deleted-message log for this chat.
+// handleDigest summarizes the deleted-message log for the target chat, privately to owner.
 func handleDigest(c *CommandContext) (bool, error) {
+	if !c.IsSenderOwner() {
+		return true, nil
+	}
+	priv, _ := preparePrivateContext(c)
 	if store.GlobalPersistent == nil {
-		return true, c.ReplyText("No audit store available.")
+		return true, priv.ReplyText("No audit store available.")
 	}
 
-	items := store.GlobalPersistent.GetDeletedMessagesForChat(c.ChatJID.String(), 200)
+	targetChat := priv.EffectiveTargetChat().String()
+	items := store.GlobalPersistent.GetDeletedMessagesForChat(targetChat, 200)
 	if len(items) == 0 {
-		return true, c.ReplyText("📭 Nothing deleted in this chat yet.")
+		label := "this chat"
+		if tgt := targetLabel(priv); tgt != "" {
+			label = tgt
+		}
+		return true, priv.ReplyText("📭 Nothing deleted in " + label + " yet.")
 	}
 
 	perSender := map[string]int{}
@@ -86,8 +96,12 @@ func handleDigest(c *CommandContext) (bool, error) {
 		return ranked[i].Count > ranked[j].Count
 	})
 
+	digestLabel := "this chat"
+	if tgt := targetLabel(priv); tgt != "" {
+		digestLabel = tgt
+	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("📊 *Deleted-message digest · this chat*\n\n"))
+	sb.WriteString(fmt.Sprintf("📊 *Deleted-message digest · %s*\n\n", digestLabel))
 	sb.WriteString(fmt.Sprintf("Total captured: *%d*\nMedia recovered: *%d*\n\n", len(items), mediaCount))
 	sb.WriteString("*By sender:*\n")
 	limit := len(ranked)
@@ -111,5 +125,5 @@ func handleDigest(c *CommandContext) (bool, error) {
 		}
 		sb.WriteString(fmt.Sprintf("• `%s` %s\n", it.DeletedAt.Format("03:04 PM"), snippet))
 	}
-	return true, c.ReplyText(sb.String())
+	return true, priv.ReplyText(sb.String())
 }

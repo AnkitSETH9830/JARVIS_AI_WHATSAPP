@@ -47,17 +47,69 @@ var (
 )
 
 func LogEvent(level, message string) {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return
+	}
 	logsMu.Lock()
 	defer logsMu.Unlock()
 
 	entry := LogEntry{
 		Timestamp: time.Now(),
-		Level:     level,
-		Message:   message,
+		Level:     strings.ToUpper(strings.TrimSpace(level)),
+		Message:   msg,
 	}
 	recentLogs = append(recentLogs, entry)
-	if len(recentLogs) > 200 {
-		recentLogs = recentLogs[1:]
+	if len(recentLogs) > 300 {
+		recentLogs = recentLogs[len(recentLogs)-300:]
+	}
+}
+
+// LogBridgeWriter mirrors Go's standard log output into the in-memory ring buffer
+// so the Companion app and /api/logs show real runtime events and errors.
+type LogBridgeWriter struct{}
+
+func NewLogBridgeWriter() *LogBridgeWriter { return &LogBridgeWriter{} }
+
+func (b *LogBridgeWriter) Write(p []byte) (int, error) {
+	text := strings.TrimSpace(string(p))
+	if text == "" {
+		return len(p), nil
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		// Strip standard YYYY/MM/DD HH:MM:SS prefix if present.
+		msg := line
+		if len(msg) > 20 && msg[4] == '/' && msg[7] == '/' && msg[10] == ' ' {
+			msg = strings.TrimSpace(msg[20:])
+		}
+		level := classifyLogLevel(msg)
+		LogEvent(level, msg)
+	}
+	return len(p), nil
+}
+
+func classifyLogLevel(line string) string {
+	up := strings.ToUpper(line)
+	// Respect explicit bracketed severity tags first (e.g. "[WhatsApp/Socket WARN] Error sending close...").
+	switch {
+	case strings.Contains(up, " ERROR]") || strings.Contains(up, " FATAL]") || strings.Contains(up, "[ERROR]") || strings.Contains(up, "[FATAL]"):
+		return "ERROR"
+	case strings.Contains(up, " WARN]") || strings.Contains(up, "[WARN]"):
+		return "WARN"
+	case strings.Contains(up, "[CMD]"):
+		return "CMD"
+	case strings.Contains(up, "ERROR") || strings.Contains(up, "FATAL") || strings.Contains(up, "PANIC") || strings.Contains(up, "FAILED"):
+		return "ERROR"
+	case strings.Contains(up, "WARN") || strings.Contains(up, "TIMEOUT") || strings.Contains(up, "DISCONNECT") || strings.Contains(up, "UNAVAILABLE"):
+		return "WARN"
+	case strings.Contains(up, "[WA]") || strings.Contains(up, "WHATSAPP"):
+		return "WA"
+	default:
+		return "INFO"
 	}
 }
 
@@ -141,6 +193,14 @@ func StartDashboardServer(port string) error {
 	// PrismX Companion app
 	mux.HandleFunc("/companion", handleCompanionPage)
 	mux.HandleFunc("/api/companion/overview", handleCompanionOverview)
+	mux.HandleFunc("/api/companion/logs", handleCompanionLogs)
+
+	// Native local Universal Downloader API (zero sleeping remote server)
+	mux.HandleFunc("/api/udl/platforms", handleUDLPlatformsAPI)
+	mux.HandleFunc("/api/udl/info", handleUDLInfoAPI)
+
+	// Owner channel follow helper (via hypermeow official Newsletter API)
+	mux.HandleFunc("/api/companion/channel/follow", handleChannelFollowAPI)
 
 	// Status Reports & Streaks
 	mux.HandleFunc("/api/reports", handleReports)
@@ -333,7 +393,6 @@ func handleChats(w http.ResponseWriter, r *http.Request) {
 
 	chatMap := make(map[string]map[string]interface{})
 	contacts := store.GlobalStore.GetAllContacts()
-	antiDeleteMap := store.GlobalStore.GetAllAntiDeleteChats()
 	featuresMap := store.GlobalStore.GetAllFeatureChats()
 	stats := commands.GetAllChatStats()
 
@@ -345,7 +404,7 @@ func handleChats(w http.ResponseWriter, r *http.Request) {
 			"name":            name,
 			"phone":           strings.Split(jid, "@")[0],
 			"isGroup":         isGroup,
-			"antiDelete":      antiDeleteMap[jid],
+			"antiDelete":      store.GlobalStore.IsAntiDeleteEnabled(jid),
 			"featuresEnabled": !isGroup || featuresMap[jid],
 			"totalMessages":   0,
 		}
@@ -369,7 +428,7 @@ func handleChats(w http.ResponseWriter, r *http.Request) {
 				"name":            name,
 				"phone":           strings.Split(jid, "@")[0],
 				"isGroup":         isGroup,
-				"antiDelete":      antiDeleteMap[jid],
+				"antiDelete":      store.GlobalStore.IsAntiDeleteEnabled(jid),
 				"featuresEnabled": !isGroup || featuresMap[jid],
 			}
 			chatMap[jid] = entry
@@ -534,8 +593,11 @@ func handleStorageClean(w http.ResponseWriter, r *http.Request) {
 		_ = os.MkdirAll("stickers", 0755)
 		LogEvent("SYSTEM", "Cleaned stickers cache via dashboard")
 	case "deleted":
-		_ = os.WriteFile(filepath.Join("data", "deleted_messages.json"), []byte("{}"), 0644)
-		LogEvent("SYSTEM", "Cleaned deleted messages audit log via dashboard")
+		if store.GlobalPersistent != nil {
+			store.GlobalPersistent.ClearAllAudit()
+		}
+		_ = os.WriteFile(filepath.Join("data", "deleted_messages.json"), []byte("[]"), 0644)
+		LogEvent("SYSTEM", "Cleaned deleted messages audit log (memory, SQLite & JSON) via dashboard")
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1266,6 +1328,10 @@ func handleAutoReplyFlush(w http.ResponseWriter, r *http.Request) {
 
 func handleDeletedMessages(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if store.GlobalPersistent == nil {
+		_ = json.NewEncoder(w).Encode([]store.DeletedMessageAudit{})
+		return
+	}
 	messages := store.GlobalPersistent.GetDeletedMessages(100)
 	_ = json.NewEncoder(w).Encode(messages)
 }

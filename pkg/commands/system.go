@@ -34,6 +34,11 @@ func RegisterSystemCommands(r *CommandRegistry) {
 }
 
 func handleHelp(c *CommandContext) (bool, error) {
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
+	c = priv
 	fields := strings.Fields(strings.TrimSpace(c.RawText))
 	sub := ""
 	if len(fields) > 1 {
@@ -216,12 +221,19 @@ _💡 Tip: Type !help <category> (e.g. !help party, !help ai, !help media, !help
 }
 
 func handlePing(c *CommandContext) (bool, error) {
-	latency := time.Since(c.RawMsg.Info.Timestamp)
-	if latency < 0 {
-		latency = 0
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
+	var latency time.Duration
+	if c.RawMsg != nil && !c.RawMsg.Info.Timestamp.IsZero() {
+		latency = time.Since(c.RawMsg.Info.Timestamp)
+		if latency < 0 {
+			latency = 0
+		}
 	}
 	text := fmt.Sprintf("Pong: %dms (goroutines: %d)", latency.Milliseconds(), runtime.NumGoroutine())
-	return true, c.ReplyText(text)
+	return true, priv.ReplyText(text)
 }
 
 func handleStatus(c *CommandContext) (bool, error) {
@@ -232,6 +244,11 @@ func handleStatus(c *CommandContext) (bool, error) {
 		return HandleReport(c)
 	}
 
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
+
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 
@@ -239,14 +256,14 @@ func handleStatus(c *CommandContext) (bool, error) {
 	allocMB := float64(m.Alloc) / (1024 * 1024)
 	sysMB := float64(m.Sys) / (1024 * 1024)
 
-	chatJID := c.ChatJID.String()
+	chatJID := priv.EffectiveTargetChat().String()
 	antiDelete := "disabled"
 	if store.GlobalStore.IsAntiDeleteEnabled(chatJID) {
 		antiDelete = "enabled"
 	}
 
 	features := "enabled"
-	if c.IsGroup && !store.GlobalStore.IsFeaturesEnabled(chatJID) {
+	if strings.HasSuffix(chatJID, "@g.us") && !store.GlobalStore.IsFeaturesEnabled(chatJID) {
 		features = "disabled"
 	}
 
@@ -255,7 +272,12 @@ func handleStatus(c *CommandContext) (bool, error) {
 		state = "sleeping"
 	}
 
-	statusText := fmt.Sprintf(`*Status*
+	targetLine := ""
+	if tgt := targetLabel(priv); tgt != "" {
+		targetLine = fmt.Sprintf("\n- Target chat: %s", tgt)
+	}
+
+	statusText := fmt.Sprintf(`*Status*%s
 - State: %s
 - Uptime: %s
 - Memory: %.2f MB alloc / %.2f MB sys
@@ -264,6 +286,7 @@ func handleStatus(c *CommandContext) (bool, error) {
 - Anti-delete: %s
 - Features: %s
 - Cached messages: %d`,
+		targetLine,
 		state,
 		uptime.String(),
 		allocMB, sysMB,
@@ -275,54 +298,72 @@ func handleStatus(c *CommandContext) (bool, error) {
 		store.GlobalStore.Count(),
 	)
 
-	return true, c.ReplyText(statusText)
+	return true, priv.ReplyText(statusText)
 }
 
 func handleSleep(c *CommandContext) (bool, error) {
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
 	store.GlobalStore.SetSleeping(true)
-	return true, c.ReplyText("Bot entered sleep mode. Send !wake to resume.")
+	return true, priv.ReplyText("Bot entered sleep mode. Send !wake to resume.")
 }
 
 func handleWake(c *CommandContext) (bool, error) {
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
 	wasSleeping := store.GlobalStore.IsSleeping()
 	store.GlobalStore.SetSleeping(false)
 	if wasSleeping {
-		return true, c.ReplyText("Bot resumed.")
+		return true, priv.ReplyText("Bot resumed.")
 	}
-	return true, c.ReplyText("Bot is already active.")
+	return true, priv.ReplyText("Bot is already active.")
 }
 
 func handleAntiDeleteToggle(c *CommandContext) (bool, error) {
-	if !c.IsSenderOwner() {
-		return true, c.ReplyText("Only the bot owner can toggle anti-delete.")
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
 	}
 
-	chatJID := c.ChatJID.String()
+	chatJID := priv.EffectiveTargetChat().String()
 	enabled := !store.GlobalStore.IsAntiDeleteEnabled(chatJID)
 	store.GlobalStore.ToggleAntiDelete(chatJID, enabled)
 
-	if enabled {
-		return true, c.ReplyText("Anti-delete enabled for this chat.")
+	label := "this chat"
+	if tgt := targetLabel(priv); tgt != "" {
+		label = tgt
 	}
-	return true, c.ReplyText("Anti-delete disabled for this chat.")
+	if enabled {
+		return true, priv.ReplyText("Anti-delete enabled for " + label + ".")
+	}
+	return true, priv.ReplyText("Anti-delete disabled for " + label + ".")
 }
 
 func handleFeaturesToggle(c *CommandContext) (bool, error) {
-	if !c.IsSenderOwner() {
-		return true, c.ReplyText("Only the bot owner can toggle features.")
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
 	}
 
 	parts := strings.Fields(strings.ToLower(c.RawText))
-	chatJID := c.ChatJID.String()
+	chatJID := priv.EffectiveTargetChat().String()
+	label := "this chat"
+	if tgt := targetLabel(priv); tgt != "" {
+		label = tgt
+	}
 
 	if len(parts) > 1 {
 		switch parts[1] {
 		case "on", "enable":
 			store.GlobalStore.ToggleFeatures(chatJID, true)
-			return true, c.ReplyText("Features enabled for this chat.")
+			return true, priv.ReplyText("Features enabled for " + label + ".")
 		case "off", "disable":
 			store.GlobalStore.ToggleFeatures(chatJID, false)
-			return true, c.ReplyText("Features disabled for this chat.")
+			return true, priv.ReplyText("Features disabled for " + label + ".")
 		}
 	}
 
@@ -330,5 +371,5 @@ func handleFeaturesToggle(c *CommandContext) (bool, error) {
 	if store.GlobalStore.IsFeaturesEnabled(chatJID) {
 		status = "enabled"
 	}
-	return true, c.ReplyText(fmt.Sprintf("Features for this chat: %s. Use !features on or !features off to change.", status))
+	return true, priv.ReplyText(fmt.Sprintf("Features for %s: %s. Use !features on or !features off to change.", label, status))
 }

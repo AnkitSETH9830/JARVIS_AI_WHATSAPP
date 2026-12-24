@@ -72,7 +72,7 @@ func handleRemind(c *CommandContext) (bool, error) {
 		return true, c.ReplyText(fmt.Sprintf("Invalid duration: %s. Use format like 30s, 10m, 2h, 1d.", durationStr))
 	}
 
-	msgText := strings.TrimSpace(c.RawText[len(parts[0])+len(parts[1])+1:])
+	msgText := strings.TrimSpace(strings.Join(parts[2:], " "))
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
 	triggerAt := time.Now().Add(dur)
 
@@ -91,6 +91,13 @@ func handleRemind(c *CommandContext) (bool, error) {
 	schedMu.Unlock()
 
 	return true, c.ReplyText(fmt.Sprintf("Reminder set for %s (in %s): \"%s\"", triggerAt.Format("15:04:05"), dur, msgText))
+}
+
+func reminderShortID(id string) string {
+	if len(id) <= 6 {
+		return id
+	}
+	return id[len(id)-6:]
 }
 
 func handleListReminders(c *CommandContext) (bool, error) {
@@ -113,7 +120,7 @@ func handleListReminders(c *CommandContext) (bool, error) {
 	sb.WriteString("*Pending Reminders:*\n")
 	for i, r := range chatReminders {
 		remaining := time.Until(r.TriggerAt).Round(time.Second)
-		sb.WriteString(fmt.Sprintf("%d. [ID: %s] \"%s\" in %s\n", i+1, r.ID[:6], r.Message, remaining))
+		sb.WriteString(fmt.Sprintf("%d. [ID: %s] \"%s\" in %s\n", i+1, reminderShortID(r.ID), r.Message, remaining))
 	}
 	return true, c.ReplyText(strings.TrimSpace(sb.String()))
 }
@@ -123,7 +130,7 @@ func handleCancelRemind(c *CommandContext) (bool, error) {
 	if len(parts) < 2 {
 		return true, c.ReplyText("Usage: !cancelremind <id>")
 	}
-	targetID := parts[1]
+	targetID := strings.TrimSpace(parts[1])
 
 	schedMu.Lock()
 	defer schedMu.Unlock()
@@ -131,7 +138,8 @@ func handleCancelRemind(c *CommandContext) (bool, error) {
 	newList := make([]ReminderItem, 0, len(remindersList))
 	found := false
 	for _, r := range remindersList {
-		if strings.HasPrefix(r.ID, targetID) {
+		match := r.ID == targetID || (len(targetID) >= 4 && (strings.HasSuffix(r.ID, targetID) || strings.HasPrefix(r.ID, targetID)))
+		if match && !found {
 			found = true
 			if timer, ok := activeTimers[r.ID]; ok {
 				timer.Stop()

@@ -4,6 +4,7 @@ import (
 	_ "whatsapp-bot/pkg/envfix"
 
 	"context"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -26,14 +27,25 @@ import (
 	"whatsapp-bot/pkg/whatsapp"
 )
 
-// fixDNS pins the pure-Go resolver to a public resolver IP. On Android the
-// CGO-free binary has no /etc/resolv.conf to read and falls back to 127.0.0.1:53.
+// fixDNS pins the pure-Go resolver to redundant public resolvers. On Android the
+// CGO-free binary has no /etc/resolv.conf and falls back to 127.0.0.1:53.
+// Rotating across multiple DNS servers prevents Wi-Fi handoffs that block or
+// drop UDP to 8.8.8.8:53 from stalling reconnects.
 func fixDNS() {
+	servers := []string{"8.8.8.8:53", "1.1.1.1:53", "8.8.4.4:53", "9.9.9.9:53"}
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 5 * time.Second}
-			return d.DialContext(ctx, "udp", "8.8.8.8:53")
+			var lastErr error
+			for _, srv := range servers {
+				d := net.Dialer{Timeout: 2500 * time.Millisecond}
+				conn, err := d.DialContext(ctx, "udp", srv)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
 		},
 	}
 }
@@ -51,6 +63,7 @@ func refreshWAWebVersion() {
 }
 
 func main() {
+	log.SetOutput(io.MultiWriter(os.Stderr, dashboard.NewLogBridgeWriter()))
 	fixDNS()
 	refreshWAWebVersion()
 	log.Println("starting PrismX (PrismWA fork)")
@@ -96,6 +109,10 @@ func main() {
 	commands.RegisterVanishCommands(registry)
 	commands.RegisterUDLCommands(registry)
 	commands.RegisterOpsCommands(registry)
+	commands.RegisterUndoCommands(registry)
+	commands.RegisterTargetCommands(registry)
+	commands.RegisterEditCommands(registry)
+	commands.RegisterChannelCommands(registry)
 
 	if err := dashboard.StartDashboardServer(cfg.DashboardPort); err != nil {
 		log.Printf("dashboard server failed to start: %v", err)
@@ -103,6 +120,7 @@ func main() {
 
 	log.Println("Initializing WhatsApp service...")
 	whatsapp.SetCallerLogHandler(dashboard.LogEvent)
+	whatsapp.SetEventLogHandler(dashboard.LogEvent)
 	waService, err := whatsapp.NewWhatsAppService("data/prismbot.db")
 	if err != nil {
 		log.Fatalf("failed to initialize WhatsApp service: %v", err)

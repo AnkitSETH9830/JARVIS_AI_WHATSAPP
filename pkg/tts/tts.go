@@ -46,6 +46,9 @@ var VoiceIDs = map[string]string{
 	"sandrone":         "14cdaeb1098444a6a889a330dd7c6af5",
 	"furina":           "bd08be872bc440918674af072944ba12",
 	"venti":            "e34c486929524d41b88646b4ac2f382f",
+	"zhongli":          "ed46a0f9790f4a38b702f4a66c6c112e",
+	"mavuika":          "92096b35320744b6a37944b17d864f8c",
+	"sreyan":           "9bf1cb0b988d4a22ad5c7790eca3037a",
 }
 
 // Shared persistent HTTP/2 connection pool for sub-second TTS synthesis
@@ -162,13 +165,58 @@ func synthesizeFishAudio(ctx context.Context, cleanText, voiceID, apiKey string)
 	return data, nil
 }
 
+func splitTTSChunks(text string, maxRunes int) []string {
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return nil
+	}
+	if maxRunes <= 0 {
+		maxRunes = 180
+	}
+	var chunks []string
+	cur := ""
+	for _, w := range strings.Split(text, " ") {
+		if len([]rune(w)) > maxRunes {
+			if cur != "" {
+				chunks = append(chunks, cur)
+				cur = ""
+			}
+			rs := []rune(w)
+			for i := 0; i < len(rs); i += maxRunes {
+				end := i + maxRunes
+				if end > len(rs) {
+					end = len(rs)
+				}
+				chunks = append(chunks, string(rs[i:end]))
+			}
+			continue
+		}
+		cand := w
+		if cur != "" {
+			cand = cur + " " + w
+		}
+		if len([]rune(cand)) <= maxRunes {
+			cur = cand
+		} else {
+			if cur != "" {
+				chunks = append(chunks, cur)
+			}
+			cur = w
+		}
+	}
+	if cur != "" {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
 // synthesizeGoogleTranslate generates speech audio using pooled HTTP/2 connections in ~250ms
 func synthesizeGoogleTranslate(ctx context.Context, cleanText, cleanVoice string) ([]byte, error) {
 	lang := "en"
 	switch cleanVoice {
 	case "zero2_jp", "kurumi_jp", "naruto_jp", "ja", "jp", "japanese":
 		lang = "ja"
-	case "modi", "hi", "hindi":
+	case "modi", "hi", "hindi", "amitabh_bachchan", "sharukh_khan", "shahrukh_khan", "salman_khan":
 		lang = "hi"
 	case "fr", "french":
 		lang = "fr"
@@ -186,32 +234,41 @@ func synthesizeGoogleTranslate(ctx context.Context, cleanText, cleanVoice string
 		}
 	}
 
-	gURL := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&client=tw-ob&q=%s",
-		lang, url.QueryEscape(cleanText))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to prepare fallback TTS request: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-	resp, err := ttsHTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("TTS request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("TTS HTTP error: status %d", resp.StatusCode)
+	chunks := splitTTSChunks(cleanText, 180)
+	if len(chunks) == 0 {
+		return nil, fmt.Errorf("empty text to synthesize")
 	}
 
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed reading TTS audio stream: %w", err)
-	}
-	if len(data) < 200 {
-		return nil, fmt.Errorf("TTS audio response too small (%d bytes)", len(data))
+	var combined bytes.Buffer
+	for _, chunk := range chunks {
+		gURL := fmt.Sprintf("https://translate.google.com/translate_tts?ie=UTF-8&tl=%s&client=tw-ob&q=%s",
+			lang, url.QueryEscape(chunk))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare fallback TTS request: %w", err)
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+		resp, err := ttsHTTPClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("TTS request failed: %w", err)
+		}
+		data, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("TTS HTTP error: status %d", resp.StatusCode)
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("failed reading TTS audio stream: %w", readErr)
+		}
+		combined.Write(data)
 	}
 
-	return data, nil
+	out := combined.Bytes()
+	if len(out) < 200 {
+		return nil, fmt.Errorf("TTS audio response too small (%d bytes)", len(out))
+	}
+
+	return out, nil
 }
 
 // SynthesizeToFile converts text to speech and writes the MP3 to destPath

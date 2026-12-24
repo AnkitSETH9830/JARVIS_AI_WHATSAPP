@@ -189,13 +189,19 @@ func handleTagAll(c *CommandContext) (bool, error) {
 
 
 func handleAutoReplyCommand(c *CommandContext) (bool, error) {
+	if store.GlobalPersistent == nil {
+		return true, c.ReplyText("Auto-reply store is not initialized.")
+	}
 	raw := strings.TrimSpace(c.RawText)
 	parts := strings.Fields(raw)
 
 	if len(parts) >= 2 && strings.ToLower(parts[1]) == "add" {
-		rest := strings.TrimSpace(raw[len(parts[0])+len(parts[1])+1:])
-		pipeParts := strings.Split(rest, "|")
-		if len(pipeParts) < 2 {
+		rest := ""
+		if afterCmd := strings.Fields(strings.TrimSpace(strings.TrimPrefix(raw, parts[0]))); len(afterCmd) >= 2 {
+			rest = strings.TrimSpace(strings.Join(afterCmd[1:], " "))
+		}
+		pipeParts := strings.SplitN(rest, "|", 2)
+		if len(pipeParts) < 2 || strings.TrimSpace(pipeParts[0]) == "" || strings.TrimSpace(pipeParts[1]) == "" {
 			return true, c.ReplyText("Usage: !autoreply add <trigger> | <reply>")
 		}
 

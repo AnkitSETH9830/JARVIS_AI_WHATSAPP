@@ -1,12 +1,15 @@
 package dashboard
 
 import (
+	"bufio"
 	_ "embed"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,11 +22,173 @@ import (
 //go:embed companion/index.html
 var companionHTML []byte
 
+var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
 // handleCompanionPage serves the standalone Companion UI.
 func handleCompanionPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(companionHTML)
+}
+
+func isConnectionHealthy(state string) bool {
+	s := strings.ToLower(strings.TrimSpace(state))
+	return s == "open" || s == "connected"
+}
+
+func countAntiDeleteMuted(m map[string]bool) int {
+	muted := 0
+	for _, enabled := range m {
+		if !enabled {
+			muted++
+		}
+	}
+	return muted
+}
+
+// readLogTail reads up to maxLines non-empty lines from path (newest first), stripping ANSI codes.
+func readLogTail(path string, maxLines int) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return []string{}
+	}
+	defer f.Close()
+
+	lines := make([]string, 0, maxLines)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(ansiEscapeRE.ReplaceAllString(sc.Text(), ""))
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	out := make([]string, len(lines))
+	for i := range lines {
+		out[i] = lines[len(lines)-1-i]
+	}
+	return out
+}
+
+// handleCompanionLogs returns filtered log lines from memory, data/prismx.log, or data/watchdog.log.
+func handleCompanionLogs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+
+	source := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
+	if source == "" {
+		source = "runtime"
+	}
+	levelFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
+	if levelFilter == "" {
+		levelFilter = "ALL"
+	}
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	limit := 150
+	if lStr := r.URL.Query().Get("limit"); lStr != "" {
+		if v, err := strconv.Atoi(lStr); err == nil && v > 0 && v <= 500 {
+			limit = v
+		}
+	}
+
+	type lineItem struct {
+		Timestamp string `json:"timestamp"`
+		Level     string `json:"level"`
+		Message   string `json:"message"`
+		Source    string `json:"source"`
+	}
+
+	out := make([]lineItem, 0, limit)
+	matchesFilter := func(lvl, msg string) bool {
+		if levelFilter != "ALL" && lvl != levelFilter {
+			return false
+		}
+		if query != "" && !strings.Contains(strings.ToLower(msg), query) {
+			return false
+		}
+		return true
+	}
+
+	scanLimit := limit
+	if levelFilter != "ALL" || query != "" {
+		scanLimit = 1000
+	}
+
+	switch source {
+	case "watchdog":
+		for _, line := range readLogTail(filepath.Join("data", "watchdog.log"), scanLimit) {
+			if len(out) >= limit {
+				break
+			}
+			lvl := "INFO"
+			if strings.Contains(line, "exit code=") && !strings.Contains(line, "exit code=0") {
+				lvl = "ERROR"
+			} else if strings.Contains(line, "exit code=0") {
+				lvl = "WARN"
+			}
+			if matchesFilter(lvl, line) {
+				out = append(out, lineItem{Level: lvl, Message: line, Source: "watchdog"})
+			}
+		}
+
+	case "file":
+		for _, line := range readLogTail(filepath.Join("data", "prismx.log"), scanLimit) {
+			if len(out) >= limit {
+				break
+			}
+			lvl := classifyLogLevel(line)
+			if matchesFilter(lvl, line) {
+				out = append(out, lineItem{Level: lvl, Message: line, Source: "prismx.log"})
+			}
+		}
+
+	default:
+		logsMu.RLock()
+		for i := len(recentLogs) - 1; i >= 0 && len(out) < limit; i-- {
+			l := recentLogs[i]
+			lvl := strings.ToUpper(l.Level)
+			if matchesFilter(lvl, l.Message) {
+				out = append(out, lineItem{
+					Timestamp: l.Timestamp.Format(time.RFC3339),
+					Level:     lvl,
+					Message:   l.Message,
+					Source:    "live",
+				})
+			}
+		}
+		logsMu.RUnlock()
+		// Supplement with tailed file logs when live buffer is sparse (e.g. just restarted).
+		if len(out) < 20 && query == "" && levelFilter == "ALL" {
+			seen := make(map[string]bool, len(out))
+			for _, it := range out {
+				seen[it.Message] = true
+			}
+			for _, line := range readLogTail(filepath.Join("data", "prismx.log"), limit) {
+				if len(out) >= limit {
+					break
+				}
+				if seen[line] {
+					continue
+				}
+				out = append(out, lineItem{
+					Level:   classifyLogLevel(line),
+					Message: line,
+					Source:  "prismx.log",
+				})
+			}
+		}
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"source": source,
+		"level":  levelFilter,
+		"count":  len(out),
+		"lines":  out,
+	})
 }
 
 // handleCompanionOverview returns the single JSON payload the Companion app polls.
@@ -53,15 +218,18 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bot := map[string]interface{}{
-		"connectionState": connState,
-		"qrCode":          qr,
-		"pairCode":        pairCode,
-		"user":            user,
+		"connectionState":     connState,
+		"online":              isConnectionHealthy(connState),
+		"qrCode":              qr,
+		"pairCode":            pairCode,
+		"user":                user,
+		"antiDeleteDefaultOn": true,
 	}
 	if store.GlobalStore != nil {
 		bot["isSleeping"] = store.GlobalStore.IsSleeping()
 		bot["cachedMessages"] = store.GlobalStore.Count()
 		bot["antiDeleteChats"] = store.GlobalStore.AntiDeleteCount()
+		bot["antiDeleteMutedChats"] = countAntiDeleteMuted(store.GlobalStore.GetAllAntiDeleteChats())
 		bot["featureChats"] = store.GlobalStore.FeatureCount()
 		bot["contacts"] = store.GlobalStore.ContactsCount()
 		lastActivity = store.GlobalStore.LastActivity().Format(time.RFC3339)
@@ -75,7 +243,11 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 	// Storage
 	mediaFiles := 0
 	if entries, err := os.ReadDir(filepath.Join("data", "media")); err == nil {
-		mediaFiles = len(entries)
+		for _, e := range entries {
+			if !e.IsDir() {
+				mediaFiles++
+			}
+		}
 	}
 	deletedCount := 0
 	if store.GlobalPersistent != nil {
@@ -90,6 +262,9 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 			beat = b
 		}
 	}
+
+	// Watchdog summary
+	watchdogTail := readLogTail(filepath.Join("data", "watchdog.log"), 20)
 
 	// Deleted audit history (newest first, capped)
 	deletedOut := make([]map[string]interface{}, 0, 40)
@@ -120,11 +295,21 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Live log (newest first)
+	// Live log (newest first) + error count
 	logsMu.RLock()
-	logsOut := make([]LogEntry, 0, 50)
-	for i := len(recentLogs) - 1; i >= 0 && len(logsOut) < 50; i-- {
-		logsOut = append(logsOut, recentLogs[i])
+	logsOut := make([]LogEntry, 0, 80)
+	errorCount := 0
+	warnCount := 0
+	for i := len(recentLogs) - 1; i >= 0; i-- {
+		lvl := strings.ToUpper(recentLogs[i].Level)
+		if lvl == "ERROR" {
+			errorCount++
+		} else if lvl == "WARN" {
+			warnCount++
+		}
+		if len(logsOut) < 80 {
+			logsOut = append(logsOut, recentLogs[i])
+		}
 	}
 	logsMu.RUnlock()
 
@@ -151,8 +336,14 @@ func handleCompanionOverview(w http.ResponseWriter, r *http.Request) {
 			"deletedRecords": deletedCount,
 		},
 		"heartbeat": beat,
+		"watchdog":  watchdogTail,
 		"deleted":   deletedOut,
 		"logs":      logsOut,
+		"logStats": map[string]int{
+			"errors": errorCount,
+			"warns":  warnCount,
+			"total":  len(logsOut),
+		},
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }

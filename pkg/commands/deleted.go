@@ -20,8 +20,16 @@ func RegisterDeletedCommands(r *CommandRegistry) {
 }
 
 func handleDeletedCommands(c *CommandContext) (bool, error) {
+	priv, ok := preparePrivateContext(c)
+	if !ok {
+		return true, nil
+	}
+	if store.GlobalPersistent == nil {
+		return true, priv.ReplyText("No audit store available.")
+	}
 	args := strings.Fields(c.RawText)
-	chatJID := c.ChatJID.String()
+	chatJID := priv.EffectiveTargetChat().String()
+	c = priv
 
 	sub := ""
 	if len(args) > 1 {
@@ -126,14 +134,14 @@ func handleDeletedCommands(c *CommandContext) (bool, error) {
 						_, _ = c.Client.SendMessage(context.Background(), c.ChatJID, msg)
 						return true, nil
 					}
-				case ".mp3", ".ogg":
+				case ".mp3", ".ogg", ".opus", ".m4a":
 					if up, upErr := c.Client.Upload(context.Background(), data, whatsmeow.MediaAudio); upErr == nil {
 						msg := &waProto.Message{
 							AudioMessage: &waProto.AudioMessage{
 								URL:           proto.String(up.URL),
 								DirectPath:    proto.String(up.DirectPath),
 								MediaKey:      up.MediaKey,
-								Mimetype:      proto.String("audio/mp4"),
+								Mimetype:      proto.String(audioMimeForExt(ext)),
 								FileEncSHA256: up.FileEncSHA256,
 								FileSHA256:    up.FileSHA256,
 								FileLength:    proto.Uint64(uint64(len(data))),

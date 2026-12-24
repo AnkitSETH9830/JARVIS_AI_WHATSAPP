@@ -17,7 +17,7 @@ if pgrep -f '^\./prismx$' >/dev/null 2>&1; then
   HB="$DIR/data/heartbeat.json"
   if [ -f "$HB" ]; then
     AGE=$(( $(date +%s) - $(stat -c %Y "$HB" 2>/dev/null || echo 0) ))
-    if [ "$AGE" -gt 120 ]; then
+    if [ "$AGE" -gt 420 ]; then
       echo "[$(stamp)] heartbeat stale ${AGE}s — restarting bot" >> "$LOG"
       pkill -f '^\./prismx$'
     fi

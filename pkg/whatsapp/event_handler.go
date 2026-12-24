@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -35,25 +36,18 @@ func (w *WhatsAppService) RegisterEventHandler(registry *commands.CommandRegistr
 		switch evt := rawEvt.(type) {
 		case *events.Connected:
 			w.SetConnectionState("open")
+			emitEventLog("SUCCESS", "[WA] Connected and synchronized")
 			fmt.Println("WhatsApp connected and synchronized.")
 
 		case *events.Disconnected:
+			// Rely on hypermeow's built-in auto-reconnect to avoid racing duplicate Connect() calls.
 			w.SetConnectionState("disconnected")
-			fmt.Println("Disconnected from WhatsApp. Attempting reconnect...")
-			go func() {
-				time.Sleep(2 * time.Second)
-				if w.Client != nil && w.Client.Store.ID != nil && !w.Client.IsConnected() {
-					if err := w.Client.Connect(); err != nil {
-						fmt.Printf("Reconnect failed: %v\n", err)
-					} else {
-						w.SetConnectionState("open")
-						fmt.Println("Reconnected to WhatsApp successfully.")
-					}
-				}
-			}()
+			emitEventLog("WARN", "[WA] Disconnected — waiting for auto-reconnect")
+			fmt.Println("Disconnected from WhatsApp. Waiting for auto-reconnect...")
 
 		case *events.LoggedOut:
 			w.SetConnectionState("logged_out")
+			emitEventLog("ERROR", "[WA] Session logged out")
 			fmt.Println("WhatsApp session logged out.")
 
 		case *events.GroupInfo:
@@ -106,12 +100,21 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 		}
 	}
 
-	// 2. Ignore messages sent before bot started or delayed backlog messages
-	if w.IsCatchingUp() {
-		return
-	}
+	// 2. Ignore messages sent before bot started or delayed backlog messages.
+	// Allow fresh explicit triggers (<= 90s old) arriving during a brief OfflineSync
+	// reconnect so commands sent during a Wi-Fi/5G handoff still run.
 	if !evt.Info.Timestamp.IsZero() {
 		if evt.Info.Timestamp.Before(w.GetStartTime()) || time.Since(evt.Info.Timestamp) > 2*time.Minute {
+			return
+		}
+	}
+	if w.IsCatchingUp() {
+		previewText, _ := extractMessageInfo(evt)
+		freshTrigger := evt.Info.IsFromMe &&
+			(strings.HasPrefix(previewText, "/") || strings.HasPrefix(previewText, "!") || commands.IsInteractiveSelection(previewText) ||
+				(commands.IsMediaSearchReply(previewText) && commands.HasPendingMediaSearch(chatJID.String(), senderJID.String()))) &&
+			!evt.Info.Timestamp.IsZero() && time.Since(evt.Info.Timestamp) <= 60*time.Second
+		if !freshTrigger {
 			return
 		}
 	}
@@ -134,6 +137,7 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 
 	isTrigger := strings.HasPrefix(rawText, "!") ||
 		strings.HasPrefix(rawText, "/") ||
+		commands.IsInteractiveSelection(rawText) ||
 		strings.HasPrefix(lowerText, "@prism") ||
 		strings.HasPrefix(lowerText, "@bot") ||
 		strings.Contains(lowerText, "@prism") ||
@@ -146,10 +150,14 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 		}
 	}
 
-	// 4. Pre-cache media locally if present (for anti-delete & view-once recovery)
-	localFilePath := ""
-	if mediaType != "" {
-		localFilePath = w.saveMediaLocally(evt, msgID)
+	// 4. Pre-cache media locally (for anti-delete & view-once recovery).
+	// For incoming view-once photos/videos/audio from others, download once,
+	// save locally, and silently forward a copy ONLY to owner's self-chat.
+	voImg, voVid, voAud, isVO := unwrapViewOnce(evt.Message)
+	if isVO && !evt.Info.IsFromMe {
+		w.forwardViewOncePrivately(evt, msgID, voImg, voVid, voAud)
+	} else if mediaType != "" {
+		_ = w.saveMediaLocally(evt, msgID)
 	}
 
 	// 5. Cache message for Anti-Delete & View-Once interceptor
@@ -162,9 +170,6 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 		MediaType: mediaType,
 		Timestamp: evt.Info.Timestamp,
 		Raw:       evt,
-	}
-	if localFilePath != "" {
-		cached.MediaType = mediaType
 	}
 	store.GlobalStore.Put(cached)
 
@@ -189,6 +194,11 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 
 	// A bare number is a valid trigger while a /start deck session is open.
 	if !isTrigger && commands.IsMenuSelection(rawText) && commands.HasActiveMenuSession(chatJID.String()) {
+		isTrigger = true
+	}
+
+	// "Play 1", "play 3", "video 2", or bare "1"-"5" are valid triggers during an active media search.
+	if !isTrigger && commands.IsMediaSearchReply(rawText) && commands.HasPendingMediaSearch(chatJID.String(), senderJID.String()) {
 		isTrigger = true
 	}
 
@@ -231,6 +241,7 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 			if handled {
 				log.Printf("[CMD] chat=%s handled %q err=%v", chatJID.String(), truncateForLog(rawText), err)
 				if err != nil {
+					emitEventLog("ERROR", fmt.Sprintf("[CMD] %s failed: %v", truncateForLog(rawText), err))
 					fmt.Printf("Command error [%s]: %v\n", rawText, err)
 				}
 				return err
@@ -256,6 +267,194 @@ func (w *WhatsAppService) handleIncomingMessage(evt *events.Message, registry *c
 
 var mediaDirOnce sync.Once
 
+// unwrapViewOnce extracts media from ViewOnceMessage, ViewOnceMessageV2,
+// ViewOnceMessageV2Extension (used for view-once voice notes), or direct
+// ViewOnce: true flags on ImageMessage / VideoMessage / AudioMessage.
+func unwrapViewOnce(msg *waProto.Message) (img *waProto.ImageMessage, vid *waProto.VideoMessage, aud *waProto.AudioMessage, isVO bool) {
+	if msg == nil {
+		return nil, nil, nil, false
+	}
+	checkInner := func(inner *waProto.Message) bool {
+		if inner == nil {
+			return false
+		}
+		i := inner.GetImageMessage()
+		v := inner.GetVideoMessage()
+		a := inner.GetAudioMessage()
+		if i != nil || v != nil || a != nil {
+			img, vid, aud = i, v, a
+			return true
+		}
+		return false
+	}
+	if vo := msg.GetViewOnceMessage(); vo != nil && checkInner(vo.GetMessage()) {
+		return img, vid, aud, true
+	}
+	if vo2 := msg.GetViewOnceMessageV2(); vo2 != nil && checkInner(vo2.GetMessage()) {
+		return img, vid, aud, true
+	}
+	if voExt := msg.GetViewOnceMessageV2Extension(); voExt != nil && checkInner(voExt.GetMessage()) {
+		return img, vid, aud, true
+	}
+	if i := msg.GetImageMessage(); i != nil && i.GetViewOnce() {
+		return i, nil, nil, true
+	}
+	if v := msg.GetVideoMessage(); v != nil && v.GetViewOnce() {
+		return nil, v, nil, true
+	}
+	if a := msg.GetAudioMessage(); a != nil && a.GetViewOnce() {
+		return nil, nil, a, true
+	}
+	return nil, nil, nil, false
+}
+
+func (w *WhatsAppService) forwardViewOncePrivately(
+	evt *events.Message,
+	msgID string,
+	img *waProto.ImageMessage,
+	vid *waProto.VideoMessage,
+	aud *waProto.AudioMessage,
+) {
+	if w.Client == nil || w.Client.Store == nil {
+		return
+	}
+	destChat := evt.Info.Chat
+	if !w.Client.Store.LID.IsEmpty() {
+		destChat = w.Client.Store.LID.ToNonAD()
+	} else if w.Client.Store.ID != nil {
+		destChat = w.Client.Store.ID.ToNonAD()
+	} else {
+		return
+	}
+
+	var target whatsmeow.DownloadableMessage
+	var ext, kind, caption string
+	switch {
+	case img != nil:
+		target, ext, kind, caption = img, ".jpg", "Photo", img.GetCaption()
+	case vid != nil:
+		target, ext, kind, caption = vid, ".mp4", "Video", vid.GetCaption()
+	case aud != nil:
+		target, ext, kind = aud, extForAudioMime(aud.GetMimetype()), "Voice Note / Audio"
+	default:
+		return
+	}
+
+	chatJID := evt.Info.Chat.String()
+	chatName := store.GlobalStore.GetContact(chatJID)
+	senderName := evt.Info.PushName
+	if senderName == "" {
+		senderName = evt.Info.Sender.User
+	}
+	senderUser := evt.Info.Sender.User
+
+	mediaDirOnce.Do(func() {
+		_ = os.MkdirAll(filepath.Join("data", "media"), 0755)
+	})
+	destPath := filepath.Join("data", "media", "msg_"+msgID+ext)
+
+	go func() {
+		if evt.Info.IsGroup && (chatName == "" || chatName == chatJID) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if info, err := w.Client.GetGroupInfo(ctx, evt.Info.Chat); err == nil && info != nil && strings.TrimSpace(info.Name) != "" {
+				chatName = strings.TrimSpace(info.Name)
+				store.GlobalStore.SetContact(chatJID, chatName)
+			}
+			cancel()
+		}
+		if chatName == "" {
+			chatName = strings.Split(chatJID, "@")[0]
+		}
+
+		dlCtx, dlCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		data, err := w.Client.Download(dlCtx, target)
+		dlCancel()
+		if err != nil || len(data) == 0 {
+			emitEventLog("WARN", fmt.Sprintf("[View-Once] download failed for %s from %s: %v", kind, senderName, err))
+			return
+		}
+		_ = os.WriteFile(destPath, data, 0644)
+
+		label := fmt.Sprintf("*[View-Once Captured]*\n• Chat: *%s*\n• From: *%s* (+%s)\n• Type: *%s*", chatName, senderName, senderUser, kind)
+		if caption != "" {
+			label += "\n• Caption: " + caption
+		}
+
+		upCtx, upCancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer upCancel()
+
+		switch {
+		case img != nil:
+			up, upErr := w.Client.Upload(upCtx, data, whatsmeow.MediaImage)
+			if upErr != nil {
+				return
+			}
+			mime := img.GetMimetype()
+			if mime == "" {
+				mime = "image/jpeg"
+			}
+			_, _ = w.Client.SendMessage(upCtx, destChat, &waProto.Message{
+				ImageMessage: &waProto.ImageMessage{
+					URL:           proto.String(up.URL),
+					DirectPath:    proto.String(up.DirectPath),
+					MediaKey:      up.MediaKey,
+					Mimetype:      proto.String(mime),
+					FileEncSHA256: up.FileEncSHA256,
+					FileSHA256:    up.FileSHA256,
+					FileLength:    proto.Uint64(uint64(len(data))),
+					Caption:       proto.String(label),
+				},
+			})
+		case vid != nil:
+			up, upErr := w.Client.Upload(upCtx, data, whatsmeow.MediaVideo)
+			if upErr != nil {
+				return
+			}
+			mime := vid.GetMimetype()
+			if mime == "" {
+				mime = "video/mp4"
+			}
+			_, _ = w.Client.SendMessage(upCtx, destChat, &waProto.Message{
+				VideoMessage: &waProto.VideoMessage{
+					URL:           proto.String(up.URL),
+					DirectPath:    proto.String(up.DirectPath),
+					MediaKey:      up.MediaKey,
+					Mimetype:      proto.String(mime),
+					FileEncSHA256: up.FileEncSHA256,
+					FileSHA256:    up.FileSHA256,
+					FileLength:    proto.Uint64(uint64(len(data))),
+					Caption:       proto.String(label),
+				},
+			})
+		case aud != nil:
+			_, _ = w.Client.SendMessage(upCtx, destChat, &waProto.Message{Conversation: proto.String(label)})
+			up, upErr := w.Client.Upload(upCtx, data, whatsmeow.MediaAudio)
+			if upErr != nil {
+				return
+			}
+			mime := aud.GetMimetype()
+			if mime == "" {
+				mime = audioMimeForExt(ext)
+			}
+			audMsg := &waProto.AudioMessage{
+				URL:           proto.String(up.URL),
+				DirectPath:    proto.String(up.DirectPath),
+				MediaKey:      up.MediaKey,
+				Mimetype:      proto.String(mime),
+				FileEncSHA256: up.FileEncSHA256,
+				FileSHA256:    up.FileSHA256,
+				FileLength:    proto.Uint64(uint64(len(data))),
+				PTT:           proto.Bool(aud.GetPTT()),
+			}
+			if secs := aud.GetSeconds(); secs > 0 {
+				audMsg.Seconds = proto.Uint32(secs)
+			}
+			_, _ = w.Client.SendMessage(upCtx, destChat, &waProto.Message{AudioMessage: audMsg})
+		}
+		emitEventLog("INFO", fmt.Sprintf("[View-Once] privately saved %s from %s in %s", kind, senderName, chatName))
+	}()
+}
+
 func (w *WhatsAppService) saveMediaLocally(evt *events.Message, msgID string) string {
 	if evt.Message == nil || w.Client == nil {
 		return ""
@@ -264,7 +463,18 @@ func (w *WhatsAppService) saveMediaLocally(evt *events.Message, msgID string) st
 	var target whatsmeow.DownloadableMessage
 	var ext string
 
-	if img := evt.Message.GetImageMessage(); img != nil {
+	if voImg, voVid, voAud, isVO := unwrapViewOnce(evt.Message); isVO {
+		if voImg != nil {
+			target = voImg
+			ext = ".jpg"
+		} else if voVid != nil {
+			target = voVid
+			ext = ".mp4"
+		} else if voAud != nil {
+			target = voAud
+			ext = extForAudioMime(voAud.GetMimetype())
+		}
+	} else if img := evt.Message.GetImageMessage(); img != nil {
 		target = img
 		ext = ".jpg"
 	} else if vid := evt.Message.GetVideoMessage(); vid != nil {
@@ -272,26 +482,10 @@ func (w *WhatsAppService) saveMediaLocally(evt *events.Message, msgID string) st
 		ext = ".mp4"
 	} else if aud := evt.Message.GetAudioMessage(); aud != nil {
 		target = aud
-		ext = ".mp3"
+		ext = extForAudioMime(aud.GetMimetype())
 	} else if stk := evt.Message.GetStickerMessage(); stk != nil {
 		target = stk
 		ext = ".webp"
-	} else if vo := evt.Message.GetViewOnceMessage(); vo != nil && vo.GetMessage() != nil {
-		if vImg := vo.GetMessage().GetImageMessage(); vImg != nil {
-			target = vImg
-			ext = ".jpg"
-		} else if vVid := vo.GetMessage().GetVideoMessage(); vVid != nil {
-			target = vVid
-			ext = ".mp4"
-		}
-	} else if vo2 := evt.Message.GetViewOnceMessageV2(); vo2 != nil && vo2.GetMessage() != nil {
-		if vImg := vo2.GetMessage().GetImageMessage(); vImg != nil {
-			target = vImg
-			ext = ".jpg"
-		} else if vVid := vo2.GetMessage().GetVideoMessage(); vVid != nil {
-			target = vVid
-			ext = ".mp4"
-		}
 	}
 
 	if target == nil {
@@ -355,6 +549,35 @@ func isBotMentioned(evt *events.Message, cli *whatsmeow.Client, lowerText string
 	return false
 }
 
+func formatPrivateAntiDeleteAlert(chatName, senderName, senderUser, text string, isGroup bool, editTrail []string) string {
+	chatLabel := chatName
+	if chatLabel == "" {
+		chatLabel = senderName
+	}
+	who := senderName
+	if senderUser != "" && senderName != "" && !strings.Contains(senderName, senderUser) {
+		who = fmt.Sprintf("%s (+%s)", senderName, senderUser)
+	} else if who == "" && senderUser != "" {
+		who = "+" + senderUser
+	}
+	kind := "Chat"
+	if isGroup {
+		kind = "Group/Community"
+	}
+	var sb strings.Builder
+	sb.WriteString("*[Deleted Message Intercepted]*\n")
+	sb.WriteString(fmt.Sprintf("• %s: *%s*\n", kind, chatLabel))
+	sb.WriteString(fmt.Sprintf("• Sender: *%s*\n", who))
+	sb.WriteString(fmt.Sprintf("• Original:\n\"%s\"", text))
+	if len(editTrail) > 0 {
+		sb.WriteString("\n• Edit trail:")
+		for i, ed := range editTrail {
+			sb.WriteString(fmt.Sprintf("\n  %d) \"%s\"", i+1, ed))
+		}
+	}
+	return sb.String()
+}
+
 func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 	protoMsg := evt.Message.GetProtocolMessage()
 	if protoMsg == nil {
@@ -380,13 +603,21 @@ func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 	}
 
 	chatName := store.GlobalStore.GetContact(chatJID)
+	if chatName == "" && evt.Info.IsGroup && w.Client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if info, err := w.Client.GetGroupInfo(ctx, evt.Info.Chat); err == nil && info != nil && strings.TrimSpace(info.Name) != "" {
+			chatName = strings.TrimSpace(info.Name)
+			store.GlobalStore.SetContact(chatJID, chatName)
+		}
+		cancel()
+	}
 	if chatName == "" {
 		chatName = strings.Split(chatJID, "@")[0]
 	}
 
 	localFilePath := ""
 	// Check if pre-cached media exists on disk
-	for _, ext := range []string{".jpg", ".mp4", ".mp3", ".webp"} {
+	for _, ext := range []string{".jpg", ".mp4", ".ogg", ".opus", ".m4a", ".mp3", ".webp"} {
 		checkPath := filepath.Join("data", "media", fmt.Sprintf("msg_%s%s", targetID, ext))
 		if _, err := os.Stat(checkPath); err == nil {
 			localFilePath = checkPath
@@ -406,8 +637,11 @@ func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 		DeletedAt:     time.Now(),
 	}
 
+	var editTrail []string
+	senderUser := evt.Info.Sender.User
 	if found {
 		audit.SenderJID = originalMsg.SenderJID.String()
+		senderUser = originalMsg.SenderJID.User
 		if originalMsg.PushName != "" {
 			audit.PushName = originalMsg.PushName
 			audit.SenderName = originalMsg.PushName
@@ -418,24 +652,38 @@ func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 		if originalMsg.MediaType != "" {
 			audit.MediaType = originalMsg.MediaType
 		}
+		editTrail = originalMsg.EditTrail
 	}
 
-	store.GlobalPersistent.RecordDeleted(audit)
+	if store.GlobalPersistent != nil {
+		store.GlobalPersistent.RecordDeleted(audit)
+	}
+	emitEventLog("WARN", fmt.Sprintf("[Anti-Delete] captured delete in %s from %s", chatName, audit.SenderName))
 
-	// Send WhatsApp notification if anti-delete is enabled for this chat
+	// Hidden mode: deliver anti-delete alerts and recovered media ONLY to the
+	// owner's private "Message yourself" chat. Works even in announcement-only
+	// communities and groups where the owner is not an admin, with zero leakage.
 	if store.GlobalStore.IsAntiDeleteEnabled(chatJID) && found {
-		alert := fmt.Sprintf("*[Deleted Message Intercepted]*\n- Sender: @%s\n- Message:\n\"%s\"",
-			originalMsg.SenderJID.User, audit.Text)
+		destChat := evt.Info.Chat
+		if w.Client != nil && w.Client.Store != nil {
+			if !w.Client.Store.LID.IsEmpty() {
+				destChat = w.Client.Store.LID.ToNonAD()
+			} else if w.Client.Store.ID != nil {
+				destChat = w.Client.Store.ID.ToNonAD()
+			}
+		}
 
+		alert := formatPrivateAntiDeleteAlert(chatName, audit.SenderName, senderUser, audit.Text, evt.Info.IsGroup, editTrail)
 		cmdCtx := &commands.CommandContext{
 			Client:  w.Client,
-			ChatJID: evt.Info.Chat,
+			ChatJID: destChat,
 			Ctx:     context.Background(),
 		}
 		_ = cmdCtx.SendText(alert)
 
-		// If media file was recovered, upload and resend it
+		// If media file was recovered, upload and resend privately to owner self-chat
 		if localFilePath != "" {
+			mediaCaption := fmt.Sprintf("*[Recovered Deleted Media]*\n• Chat: %s\n• From: %s", chatName, audit.SenderName)
 			go func() {
 				data, err := os.ReadFile(localFilePath)
 				if err != nil || len(data) == 0 {
@@ -454,10 +702,10 @@ func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 								FileEncSHA256: up.FileEncSHA256,
 								FileSHA256:    up.FileSHA256,
 								FileLength:    proto.Uint64(uint64(len(data))),
-								Caption:       proto.String(fmt.Sprintf("*[Recovered Deleted Photo]*\nFrom: @%s", originalMsg.SenderJID.User)),
+								Caption:       proto.String(mediaCaption),
 							},
 						}
-						_, _ = w.Client.SendMessage(context.Background(), evt.Info.Chat, imgMsg)
+						_, _ = w.Client.SendMessage(context.Background(), destChat, imgMsg)
 					}
 				case ".mp4":
 					if up, upErr := w.Client.Upload(context.Background(), data, whatsmeow.MediaVideo); upErr == nil {
@@ -470,25 +718,25 @@ func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 								FileEncSHA256: up.FileEncSHA256,
 								FileSHA256:    up.FileSHA256,
 								FileLength:    proto.Uint64(uint64(len(data))),
-								Caption:       proto.String(fmt.Sprintf("*[Recovered Deleted Video]*\nFrom: @%s", originalMsg.SenderJID.User)),
+								Caption:       proto.String(mediaCaption),
 							},
 						}
-						_, _ = w.Client.SendMessage(context.Background(), evt.Info.Chat, vidMsg)
+						_, _ = w.Client.SendMessage(context.Background(), destChat, vidMsg)
 					}
-				case ".mp3", ".ogg":
+				case ".mp3", ".ogg", ".opus", ".m4a":
 					if up, upErr := w.Client.Upload(context.Background(), data, whatsmeow.MediaAudio); upErr == nil {
 						audMsg := &waProto.Message{
 							AudioMessage: &waProto.AudioMessage{
 								URL:           proto.String(up.URL),
 								DirectPath:    proto.String(up.DirectPath),
 								MediaKey:      up.MediaKey,
-								Mimetype:      proto.String("audio/mp4"),
+								Mimetype:      proto.String(audioMimeForExt(ext)),
 								FileEncSHA256: up.FileEncSHA256,
 								FileSHA256:    up.FileSHA256,
 								FileLength:    proto.Uint64(uint64(len(data))),
 							},
 						}
-						_, _ = w.Client.SendMessage(context.Background(), evt.Info.Chat, audMsg)
+						_, _ = w.Client.SendMessage(context.Background(), destChat, audMsg)
 					}
 				case ".webp":
 					if up, upErr := w.Client.Upload(context.Background(), data, whatsmeow.MediaImage); upErr == nil {
@@ -503,7 +751,7 @@ func (w *WhatsAppService) handleAntiDelete(evt *events.Message) {
 								FileLength:    proto.Uint64(uint64(len(data))),
 							},
 						}
-						_, _ = w.Client.SendMessage(context.Background(), evt.Info.Chat, stkMsg)
+						_, _ = w.Client.SendMessage(context.Background(), destChat, stkMsg)
 					}
 				}
 			}()
@@ -523,9 +771,79 @@ func (w *WhatsAppService) checkAutoReply(c *commands.CommandContext, text string
 	return false
 }
 
+func extForAudioMime(mime string) string {
+	m := strings.ToLower(mime)
+	switch {
+	case strings.Contains(m, "ogg") || strings.Contains(m, "opus"):
+		return ".ogg"
+	case strings.Contains(m, "mp4") || strings.Contains(m, "m4a") || strings.Contains(m, "aac"):
+		return ".m4a"
+	default:
+		return ".mp3"
+	}
+}
+
+func audioMimeForExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".ogg", ".opus":
+		return "audio/ogg; codecs=opus"
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	default:
+		return "audio/mpeg"
+	}
+}
+
+func extractInteractiveSelectionID(msg *waProto.Message) string {
+	if msg == nil {
+		return ""
+	}
+	if resp := msg.GetInteractiveResponseMessage(); resp != nil {
+		if nf := resp.GetNativeFlowResponseMessage(); nf != nil && nf.GetParamsJSON() != "" {
+			var parsed struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(nf.GetParamsJSON()), &parsed); err == nil && parsed.ID != "" {
+				return strings.TrimSpace(parsed.ID)
+			}
+		}
+		if body := resp.GetBody(); body != nil && body.GetText() != "" {
+			return strings.TrimSpace(body.GetText())
+		}
+	}
+	if lr := msg.GetListResponseMessage(); lr != nil {
+		if rowID := lr.GetSingleSelectReply().GetSelectedRowID(); rowID != "" {
+			return strings.TrimSpace(rowID)
+		}
+		if title := lr.GetTitle(); title != "" {
+			return strings.TrimSpace(title)
+		}
+	}
+	if br := msg.GetButtonsResponseMessage(); br != nil {
+		if id := br.GetSelectedButtonID(); id != "" {
+			return strings.TrimSpace(id)
+		}
+		if text := br.GetSelectedDisplayText(); text != "" {
+			return strings.TrimSpace(text)
+		}
+	}
+	if tr := msg.GetTemplateButtonReplyMessage(); tr != nil {
+		if id := tr.GetSelectedID(); id != "" {
+			return strings.TrimSpace(id)
+		}
+		if text := tr.GetSelectedDisplayText(); text != "" {
+			return strings.TrimSpace(text)
+		}
+	}
+	return ""
+}
+
 func extractMessageInfo(evt *events.Message) (text string, mediaType string) {
 	if evt.Message == nil {
 		return "", ""
+	}
+	if id := extractInteractiveSelectionID(evt.Message); id != "" {
+		return id, ""
 	}
 	if evt.Message.Conversation != nil {
 		return *evt.Message.Conversation, ""
@@ -563,38 +881,23 @@ func extractMessageInfo(evt *events.Message) (text string, mediaType string) {
 		}
 		return fmt.Sprintf("[Document: %s]", fn), "document"
 	}
-	if vo := evt.Message.GetViewOnceMessage(); vo != nil && vo.GetMessage() != nil {
-		inner := vo.GetMessage()
-		if img := inner.GetImageMessage(); img != nil {
-			caption := img.GetCaption()
+	if voImg, voVid, voAud, isVO := unwrapViewOnce(evt.Message); isVO {
+		if voImg != nil {
+			caption := voImg.GetCaption()
 			if caption == "" {
 				return "[View-Once Photo]", "image"
 			}
 			return fmt.Sprintf("[View-Once Photo] %s", caption), "image"
 		}
-		if vid := inner.GetVideoMessage(); vid != nil {
-			caption := vid.GetCaption()
+		if voVid != nil {
+			caption := voVid.GetCaption()
 			if caption == "" {
 				return "[View-Once Video]", "video"
 			}
 			return fmt.Sprintf("[View-Once Video] %s", caption), "video"
 		}
-	}
-	if vo2 := evt.Message.GetViewOnceMessageV2(); vo2 != nil && vo2.GetMessage() != nil {
-		inner := vo2.GetMessage()
-		if img := inner.GetImageMessage(); img != nil {
-			caption := img.GetCaption()
-			if caption == "" {
-				return "[View-Once Photo]", "image"
-			}
-			return fmt.Sprintf("[View-Once Photo] %s", caption), "image"
-		}
-		if vid := inner.GetVideoMessage(); vid != nil {
-			caption := vid.GetCaption()
-			if caption == "" {
-				return "[View-Once Video]", "video"
-			}
-			return fmt.Sprintf("[View-Once Video] %s", caption), "video"
+		if voAud != nil {
+			return "[View-Once Audio]", "audio"
 		}
 	}
 	return "", ""

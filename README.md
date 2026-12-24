@@ -1,193 +1,72 @@
-<p align="center">
-  <img src="assets/banner.png" alt="PrismWA Banner" width="100%">
-</p>
+# JARVIS_AI_WHATSAPP
 
-# PrismBot
+An always-on, Android/Termux-friendly **WhatsApp AI Assistant & Media Automation Bot** built in Go (forked from PrismWA / `hypermeow`) with an **HDFC-style native interactive menu**, **private stealth privacy tools**, **Bengali/Hindi/Benglish/Hinglish → English voice translation**, **Fish Audio 32-voice TTS**, **built-in local Universal Downloader** (YouTube, YouTube Music, Spotify, Telegram, Instagram, X, Reddit, Vimeo & more), and a **live mobile Companion web app**.
 
-WhatsApp automation bot built with Go, SQLite, and a web dashboard.
+![Banner](assets/banner.png)
 
----
-
-## Branches
-
-This repository maintains two versions across Git branches:
-
-| Branch | Stack | Status |
-|--------|-------|--------|
-| `v2` (default) | Go 1.22+, `modernc.org/sqlite`, pure Go WhatsApp engine | Active |
-| `v1` | Node.js (ESM), `@whiskeysockets/baileys`, Express | Archived |
-
-Switch to the legacy JavaScript version at any time:
-```bash
-git checkout v1
-```
+> **Security Note:** This public repository contains **source code, assets, scripts, and tests only**. All credentials (`.env`), WhatsApp sessions (`data/prismbot.db`), cached media (`data/media/`), and logs are strictly excluded via `.gitignore`.
 
 ---
 
-## Architecture
+## Key Features
 
-- **Engine:** Pure Go WhatsApp socket client using `hypermeow` and `meowcaller`.
-- **Database:** Local SQLite (`modernc.org/sqlite`) with WAL mode. Requires no CGO.
-- **Worker Pool:** Bounded worker pool handling asynchronous message dispatch and media pipelines.
-- **AI Routing:** Multi-provider interface supporting Google Gemini, OpenRouter, Groq, and Ollama with fallback routing.
-- **Dashboard:** Embedded HTTP server running on `:3000` providing real-time stats, log streaming, and bot controls.
+### Interactive Command Deck (`/start`)
+- **60 features organized across 8 native WhatsApp categories** inside a scrollable `single_select` bottom-sheet picker + quick-reply action cards (`Menu` + category buttons).
+- **Owner-only hidden mode:** control commands typed in any DM, group, or announcement-only community automatically revoke your trigger and reply privately inside your **Message yourself** chat.
+- **`/target` (Pick Chat / Group):** inspect any joined group, community, or DM privately from **Message yourself**.
+- **`/undo` / `/clear`:** delete PrismX's own menus and replies from the active session.
+
+### Privacy, Anti-Delete & View-Once
+- **Hidden Anti-Delete (default ON):** captures deleted texts, edit trails, photos, videos, audio, and stickers across all chats/groups/communities and delivers them privately to **Message yourself**.
+- **Edit Shield + `/edited`:** logs original text before edits and sends instant private **Before / After** alerts.
+- **Complete View-Once Auto-Capture + `!vo`:** detects `ViewOnceMessage`, `ViewOnceMessageV2`, `ViewOnceMessageV2Extension` (voice notes), and direct `ViewOnce: true` flags; silently saves & forwards incoming photos, videos, and voice notes to **Message yourself** with local cache fallback.
+- **`/vanish`, `/ghost`, `/shred`, `/digest`, `/panic`:** decoy-edit-before-revoke, self-destructing messages, audit digests, and owner-only vault purge.
+
+### AI, Voice & Languages
+- **Multi-provider AI:** Gemini (`gemini-4-hydrogen`, MEDIUM thinking) with OpenRouter / Groq fallbacks and automatic keyless fallbacks for `!tr`, `!define`, `!weather`, `!calc`, `!fact`, and `!quote`.
+- **`!toen` (Voice → English Only):** converts **Bengali, Hindi, English, Benglish, and Hinglish** voice notes/audio directly into natural **English text only** in a single Gemini call.
+- **`!tts` & `!voices`:** 32 synced Fish Audio character voices (`s2.1-pro-free` model) with automatic multi-chunk Google Translate TTS fallback.
+- **Vision & Productivity:** `!ocr`, `!catchup`, `!sum`, `!draw`/`!imagine`, `!img`, `!roast`, `!brainrot`, and anime roleplay personas.
+
+### Native Local Media & Universal Downloader
+- **Zero-sleep local Go engine (`pkg/udl`):** 15-platform catalog, SSRF guard, Telegram public post resolver, Spotify public embed resolver (`ytsearch1:` audio download), Vimeo embed config resolver, OpenGraph fallback, and local `yt-dlp` + `ffmpeg` (with `--js-runtimes node` and H.264/AAC MP4 selection for native WhatsApp playback).
+- **`!yt` / `!watch` / `!music` / `!ytm` / `!spotify` / `!play` / `!video`:** interactive top-5 search picker with one-tap **Watch Video (720p)**, **Video (480p Fast)**, **Play Audio (MP3)**, and **Save to Downloads** (`/sdcard/Download`).
+- **Multi-tap cards:** pick multiple formats from the same card within its 10-minute TTL without re-searching.
+- **`/dl <url>` & `/platforms`:** quality buttons + **Play on WhatsApp** / **Save to Downloads**.
+- **Stickers, conversion & tools:** `!s`, `!toimg`, `!togif`, `!toaudio`, `!tovn`, `!poll`, `!qr`, `!pfp`, `!grouppfp`, `!remind`/`!reminders`/`!cancelremind` (unique suffix IDs), hierarchical `!notes`, daily `!report` streaks, `!setdeadline` countdown PFPs, and `!channel <link>`.
+
+### Companion Web App & Always-On Ops
+- **Dashboard & Companion UI** on `http://localhost:3000/companion` (Status, live Logs bridge, Audit feed, System diagnostics) plus native local API endpoints (`/api/udl/platforms`, `/api/udl/info`, `/api/companion/overview`, `/api/companion/logs`, `/api/companion/channel/follow`).
+- **Always-on Termux stack:** `watchdog.sh`, `keepalive.sh` (Android Doze-safe 420s heartbeat threshold), `data/heartbeat.json`, and `boot/prismx.sh`.
 
 ---
 
-## Prerequisites
-
-- **Go:** 1.22 or higher
-- **FFmpeg:** Required for audio transcoding and sticker conversions
-- **yt-dlp:** Required for media download commands
-
----
-
-## Setup
-
-### 1. Clone & Configure
+## Quick Start (Termux / Linux)
 
 ```bash
-git clone https://github.com/Pritam2707/PrismWA
-cd WhatsappBot
-cp  .env  # Or create .env manually
-```
+git clone https://github.com/AnkitSETH9830/JARVIS_AI_WHATSAPP.git
+cd JARVIS_AI_WHATSAPP
+cp .env.example .env
+# Edit .env with your own OWNER_JIDS and API keys (Gemini / Fish Audio / etc.)
 
-Configure your credentials in `.env`:
-
-```env
-# AI Provider: gemini | openrouter | groq | ollama
-AI_PROVIDER=gemini
-GEMINI_API_KEY=your_key_here
-GEMINI_MODEL=gemini-3.5-flash-lite
-
-# Optional: Voice Synthesis (Fish Audio & RVC)
-FISH_AUDIO_API_KEY=your_fish_audio_key
-RVC_API_URL=http://127.0.0.1:8000
-
-# Optional: Search
-SERPER_API_KEY=your_serper_key
-```
-
-### 2. Build & Run
-
-**Windows:**
-```bat
-build.bat
-prismbot.exe
-```
-
-**Linux / macOS:**
-```bash
-chmod +x build.sh start.sh
+# Prerequisites: Go, ffmpeg, yt-dlp, node
 ./build.sh
-./start.sh
+./start.sh   # launches under watchdog.sh with dashboard at http://localhost:3000/companion
 ```
-
-**Android (Termux):**
-```bash
-chmod +x build-termux.bat
-build-termux.bat
-./prismbot-termux-arm64
-```
-
-**Direct Run (Development):**
-```bash
-go run .
-```
-
-Scan the terminal QR code using WhatsApp on your phone (Linked Devices).
 
 ---
 
-## Configuration Reference
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `AI_PROVIDER` | `gemini` | Primary AI provider (`gemini`, `openrouter`, `groq`, `ollama`) |
-| `GEMINI_API_KEY` | — | Google Gemini API key |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name |
-| `OPENROUTER_API_KEY` | — | OpenRouter API key |
-| `OPENROUTER_MODEL` | `cognitivecomputations/dolphin-mistral-24b-venice-edition` | OpenRouter model ID |
-| `GROQ_API_KEY` | — | Groq Cloud API key |
-| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model name |
-| `FISH_AUDIO_API_KEY` | — | API key for Fish Audio TTS |
-| `RVC_API_URL` | `http://127.0.0.1:8000` | Local RVC inference endpoint |
-| `SERPER_API_KEY` | — | Serper Google Search API key |
-| `PORT` | `3000` | Dashboard HTTP port |
-
----
-
-## Core Commands
-
-All commands accept either `!` or `.` prefixes.
-
-### AI & Chat
-- `!ask <prompt>` — Queries the configured AI provider.
-- `!draw <prompt>` — Generates an image using HuggingFace / Gemini.
-- `!persona <name>` — Switches active persona.
-- `!mode <formal|genz|default>` — Sets tone preset.
-
-### Media & Voice
-- `!s` / `!sticker` — Converts quoted image or video to WebP sticker.
-- `!toimg` — Converts sticker to image.
-- `!tts <voice> <text>` — Generates speech using Fish Audio.
-- `!play <song name>` — Streams audio from YouTube.
-- `!yts <query>` — Searches YouTube tracks.
-
-### Group Administration
-- `!tagall <msg>` — Mentions every group member.
-- `!kick @user` — Removes member from group.
-- `!promote @user` / `!demote @user` — Modifies member admin privileges.
-- `!mute` / `!unmute` — Toggles group message permissions.
-- `!deleted` — Retrieves recent deleted message log.
-
-### Utilities
-- `!note save <key> <val>` — Saves persistent snippet to database.
-- `!note get <key>` — Retrieves snippet.
-- `!deadline add <date> <desc>` — Sets group deadline.
-- `!remind <duration> <text>` — Sets reminder timer.
-- `!ping` / `!stats` — Reports runtime latency, memory, and goroutine counts.
-
----
-
-## Cross Compilation
-
-Compile for Android Termux (ARM64 / ARMv7):
+## Tests
 
 ```bash
-# On Linux / WSL
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o prismbot-termux-arm64 .
-
-# On Windows
-build-termux.bat
+go vet ./...
+go test -count=1 ./pkg/...
 ```
+
+See [FEATURES.md](FEATURES.md) for the full feature map.
 
 ---
 
-## Directory Layout
+## Credits & License
 
-```
-├── dashboard/        # Dashboard frontend static assets (HTML/CSS/JS)
-├── pkg/
-│   ├── commands/     # Command implementations and routing logic
-│   ├── config/       # Environment loading and runtime configuration
-│   ├── dashboard/    # HTTP handlers and WebSocket log streamer
-│   ├── gemini/       # LLM provider clients
-│   ├── meowcaller/   # Voice call handler and radio mixer
-│   ├── pool/         # Worker pool implementation
-│   ├── store/        # SQLite persistent storage and cache
-│   ├── tts/          # TTS generation clients
-│   └── whatsapp/     # WhatsApp connection manager and event dispatcher
-├── stickers/         # Pre-bundled WebP sticker assets
-├── build.bat         # Windows build script
-├── build.sh          # Linux build script
-├── main.go           # Entry point
-└── start.sh          # Production runner with crash recovery
-```
-
----
-
-## License
-Use at your own risk \
-Refer to Whatsapp Terms and Conditions before using. \
-Personal and internal use(Not to be used for commercial purposes).
+Built by [Ankit Seth](https://ankitseth.in) — forked from `Pritam2707/PrismWA` using `github.com/polymorfa/hypermeow`.
